@@ -4,7 +4,7 @@
 // Two kinds of tools:
 //  - song_*  read .song files from disk. Always available; reflect the last save.
 //  - live_*  talk to a running Studio One through the MCP Bridge device.
-import { readdirSync, statSync, existsSync } from 'node:fs';
+import { readdirSync, statSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -15,6 +15,7 @@ import { listSongs, resolveSong, songFolder } from './library.js';
 import { bridgeStatus, call } from './bridge.js';
 import { midiPort } from './midi.js';
 import { pluginParamNames } from './plugins.js';
+import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets } from './instruments.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
 import { tempo } from './tempo.js';
 import { trackEdit, addBus, trackTask, addInstrumentTrack, addPlugin, addFxSend, createPart, addNotes } from './tracks.js';
@@ -151,6 +152,45 @@ server.tool(
   "Set a mixer channel's automation mode in the running Studio One: off, read, touch, latch or write (live_channels shows each channel's mode). Touch, latch and write record fader and plug-in moves as automation while the song plays. Returns before/after.",
   { channel: z.string(), mode: z.enum(['off', 'read', 'touch', 'latch', 'write']) },
   guard((a) => call('setAutomation', a)),
+);
+
+const SOUNDS = z
+  .array(
+    z.object({
+      track: z.string().describe('Instrument track name'),
+      preset: z.string().optional().describe('A preset from instrument_presets: "Name", "Folder/Name", "Instrument/Folder/Name" or a .preset path'),
+      from_song: z.string().optional().describe("Instead of preset: copy the instrument's state (e.g. an Impact kit) from a track in this song (title or .song path)"),
+      from_track: z.string().optional().describe('Track in from_song (default: the same name as track)'),
+      copy_pads: z.array(z.object({ from: z.number().int(), to: z.number().int(), title: z.string().optional() })).optional().describe('Impact only: copy the pad on MIDI note `from` onto note `to`, e.g. a tambourine (48) to where a shaker pattern plays (70)'),
+      pad_outputs: z.enum(['main', 'keep']).optional().describe('Impact only: main (default) puts every pad on output 1, the only one a new Impact track has a channel for'),
+    }),
+  )
+  .min(1);
+const SOUNDS_HELP =
+  "A preset loads into the track's instrument. If it is for another instrument with the same outputs (Presence and Mai Tai: one stereo out), the track's instrument is changed to that one, keeping the track, its notes and its mixer channel. That is how to make a silent Presence track (no Presence sound set installed) play a Mai Tai patch. Impact kits cannot be browsed from outside Studio One: copy one from a song that has it (from_song). ";
+
+server.tool(
+  'song_instruments',
+  'The instrument tracks of a saved song: which instrument each plays and the sound loaded in it (preset name, or the kit name and number of samples for Impact; 0 samples is an empty kit, which plays nothing). Reflects the last save.',
+  { song: z.string().describe('Song title or .song path') },
+  guard(({ song }) => songInstruments(readFileSync(resolveSong(song).path))),
+);
+
+server.tool(
+  'instrument_presets',
+  'Factory and user presets for an instrument (Mai Tai, Mojito, Presence…), by folder and name, for live_load_sounds and song_load_sounds. Read from the preset folders on disk; Studio One need not be running.',
+  { instrument: z.string().optional().describe('Instrument folder name, e.g. "Mai Tai"'), filter: z.string().optional().describe('Substring of folder/name, e.g. "Bass" or "Rhodes"'), limit: z.number().int().optional() },
+  guard(({ instrument, filter, limit = 200 }) => {
+    if (!instrument && !filter) throw new Error('give instrument or filter');
+    return listPresets({ instrument, filter, limit });
+  }),
+);
+
+server.tool(
+  'song_load_sounds',
+  SOUNDS_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_load_sounds; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-sounds.song.bak".',
+  { song: z.string().describe('Song title or .song path'), sounds: SOUNDS },
+  guard(({ song, sounds }) => fileLoadSounds(resolveSong(song).path, sounds, { resolveSongPath: (s) => resolveSong(s).path })),
 );
 
 server.tool(
@@ -466,6 +506,13 @@ server.tool(
   'Add an instrument track in the running Studio One with a new instance of an instrument (by name, from live_plugins with kind "instrument", e.g. "Mai Tai", "Presence"), optionally named. One live_undo removes the track and the instrument.',
   { instrument: z.string(), name: z.string().optional().describe('Track name (default: the instrument name)') },
   guard((a) => addInstrumentTrack(call, a)),
+);
+
+server.tool(
+  'live_load_sounds',
+  SOUNDS_HELP + 'For the song open in Studio One, which has no way to load a preset without a dialog: this stops the transport, SAVES the song, closes it, writes the sounds into the file (keeping the old one as "<song> before-sounds.song.bak"), and opens it again (about 10-30 s). Undo history is lost. Everything is checked before the song is closed. Afterwards play it and check live_meters: a full kit is louder than an empty one.',
+  { sounds: SOUNDS },
+  guard(({ sounds }) => liveLoadSounds(call, sounds, { resolveSongPath: (s) => resolveSong(s).path })),
 );
 
 const PART_NOTES = z
