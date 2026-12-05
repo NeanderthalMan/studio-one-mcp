@@ -21,6 +21,9 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `song_read` | One song, as a `summary` (one line per track) or `full` (every take and clip, instrument notes, each plug-in's saved settings, automation envelopes). Both include the song notes and channel notes when there are any. Positions are given as bar/beat and as seconds. |
 | `song_history` | A song's autosaves, for comparing versions. |
 | `song_diff` | What changed between two saves: tempo, meter, markers, sections, tracks (added, removed, renamed, takes, events, notes), mixer (levels, mute/solo, automation mode, output, plug-ins and their settings) and automation. By default it compares the song with its newest autosave, older to newer. |
+| `song_instruments` | The instrument tracks of a saved song: which instrument each plays and the sound loaded (preset name, or kit name and sample count for Impact; an empty kit has 0 samples and plays nothing). |
+| `instrument_presets` | Factory and user presets for an instrument (Mai Tai, Mojito, Presence…) by folder and name, from the preset folders on disk. |
+| `song_load_sounds` | Load sounds into a closed song's instrument tracks: see [Loading sounds](#loading-sounds). |
 | `live_status` | Whether the bridge is reachable. If not, it says why. |
 | `live_song` | The open song as it is right now, unsaved changes included: title, file path, transport (playing, recording, loop, position, tempo, loop range, precount, preroll), track count, selected tracks. |
 | `live_tracks` | Tracks with media type, colour, mixer channel, number of takes, selection, and events (name, start, end, length in seconds, muted). |
@@ -41,6 +44,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_plugins` / `live_add_plugin` | The installed plug-ins by name (PreSonus, VST and AU): effects, or instruments with `kind: "instrument"`. Add an effect to a channel's inserts by name; one undo removes it. |
 | `live_add_send` | Add an effect send: Studio One makes a new FX channel with the plug-in and a send to it (a reverb or delay send). Sending to an existing bus is not reachable from scripts, and this is not reliably undone. |
 | `live_add_instrument_track` | Add an instrument track with a new instance of an instrument by name (Mai Tai, Presence…). One undo removes both. |
+| `live_load_sounds` | Load a preset into an instrument track (or copy an Impact kit from another song), changing a silent Presence into a Mai Tai on the way if asked. Saves, closes and reopens the song: see [Loading sounds](#loading-sounds). |
 | `live_inserts` / `live_bypass_insert` | Plug-ins on each channel (slot, name, bypassed), and bypass one slot or the whole rack. |
 | `live_sends` / `live_set_send` | Each channel's sends (destination name, level 0..1 and in dB, mute), and set a level or mute. |
 | `live_plugin_params` / `live_set_plugin_param` | A plug-in's parameters (value, display text like `"2.0:1"`, range, normalised value), and set one by display text, normalised value or raw value. Studio One cannot list a plug-in's parameters, so names come from its presets and Studio One's remote-control map, which covers the PreSonus plug-ins. For other plug-ins, pass the names. |
@@ -204,6 +208,16 @@ What these found out about Studio One 5.5.2, in short:
 - Edit/Paste goes to the editor's focus track, not the selected one; the task focuses the target first.
 - There is no scripted way to add automation envelope points, so `live_write_automation` records them the way a person would, in Write mode.
 - With an arranger section selected, Edit/Copy takes the section *and* everything under it, and Edit/Paste inserts that at the playhead; Edit/Delete and Cut take only the section. Edit/Delete Time in Loop removes a range from every track, section and marker.
+
+### Loading sounds
+
+Studio One 5.5 has no script call that loads a preset into an instrument: Load Preset and Import Preset open file dialogs, and a control-surface script reaches only the mixer. So `live_load_sounds` and `song_load_sounds` edit the saved `.song` file. `live_load_sounds` stops the transport, saves the song, checks every request against the saved file, keeps it as `<song> before-sounds.song.bak`, closes the song, writes the new file and opens it again. Undo history does not survive that.
+
+- **A preset** (`preset: "Mai Rhodorgan"`, `"Poly/Blade Brass"` or a `.preset` path; `instrument_presets` lists them) replaces the instrument's saved state with the preset's `data.fxpreset`, which is the same XML.
+- **Another instrument.** If the preset is for a different instrument with the same audio outputs, the track's instrument becomes that one. Tracks and mixer channels point at an instrument by UID, so only its class changes and the track keeps its notes, name, colour and routing. Presence and Mai Tai (one stereo output each) are known; other changes are refused. This is the way out for **Presence tracks that play nothing**: Presence needs its *Presence XT Core* sound set, and without it every Presence preset is silent. Load a Mai Tai preset into the track instead.
+- **Impact kits** live in sound sets whose index cannot be read from outside Studio One, so they cannot be browsed. Copy one from a track in another song that has it (`from_song`, `from_track`). By default every pad is put on Impact's first output, the only one a new Impact track has a mixer channel for (`pad_outputs: "keep"` leaves them). `copy_pads` copies a pad to another note, e.g. a tambourine on 48 to 70, where a shaker pattern plays.
+
+A track that is silent may also just be muted; check `live_channels` first. A full kit is louder than an empty Impact was, so check `live_meters` after loading.
 
 ### Watching for changes
 
