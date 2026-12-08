@@ -131,10 +131,11 @@ class Bridge {
 
     handle(op, args) {
         switch (op) {
-            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null };
+            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong"] };
             case "channels": return this.fromComponent(c => c.channels());
             case "setChannel": return this.fromComponent(c => c.setChannel(args));
             case "command": return this.command(args);
+            case "closeSong": return this.closeSong(args);
             case "editorCommand": return this.editorCommand(args);
             case "listCommands": return this.listCommands(args);
             case "song": return this.song();
@@ -196,16 +197,40 @@ class Bridge {
 
     // checkOnly asks whether the command is currently enabled without running it
     // (the same query Studio One makes to grey out menu items).
+    //
+    // A command that closes the song (File/Close, Revert, Quit) is deferred:
+    // run inside this call it tears down the script context we are running in,
+    // and Studio One 5.5.2 crashed (EXC_BAD_ACCESS in jsengine) on File/Close
+    // right after a save (mp-4st). deferCommand queues it for the host to run
+    // once this call has returned, the way Studio One's own ATOM script does.
     command(args) {
         if (!args.category || !args.name) return fail("category and name are required");
         const cmds = Host.GUI.Commands;
         if (!cmds.findCommand(String(args.category), String(args.name)))
             return fail("unknown command: " + args.category + "/" + args.name + " (see listCommands)");
         if (args.checkOnly) return { enabled: !!cmds.interpretCommand(args.category, args.name, true) };
+        if (args.defer || closesSong(args.category, args.name)) {
+            if (!has(cmds, "deferCommand", "function"))
+                return fail(args.category + "/" + args.name + " cannot be run safely from a script here (no deferCommand); do it in Studio One");
+            if (!cmds.interpretCommand(args.category, args.name, true)) return { executed: false, deferred: true };
+            const queued = args.args
+                ? cmds.deferCommand(args.category, args.name, false, Host.Attributes(args.args))
+                : cmds.deferCommand(args.category, args.name);
+            return { executed: !!queued, deferred: true };
+        }
         const ok = args.args
             ? cmds.interpretCommand(args.category, args.name, false, Host.Attributes(args.args))
             : cmds.interpretCommand(args.category, args.name);
         return { executed: !!ok };
+    }
+
+    // Close the active song after this call returns (see command()). The client
+    // tells it has closed from status.json, which onExit marks closed.
+    closeSong(args) {
+        const r = this.command({ category: "File", name: "Close", defer: true });
+        if (isFail(r)) return r;
+        if (!r.executed) return fail("File/Close is not available right now (a dialog may be open)");
+        return r;
     }
 
     listCommands(args) {
@@ -790,6 +815,13 @@ class Bridge {
 }
 
 // ---- helpers for the document object model --------------------------------------
+
+// Commands that close the song, and with it this script (see command()).
+function closesSong(category, name) {
+    const c = String(category).toLowerCase();
+    if (c !== "file" && c !== "application") return false;
+    return /^(close|revert|quit|exit)\b/i.test(String(name));
+}
 
 function fail(message) { return { bridgeError: String(message) }; }
 function isFail(value) { return !!value && typeof value === "object" && typeof value.bridgeError === "string"; }

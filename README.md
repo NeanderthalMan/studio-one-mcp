@@ -24,6 +24,8 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `song_instruments` | The instrument tracks of a saved song: which instrument each plays and the sound loaded (preset name, or kit name and sample count for Impact; an empty kit has 0 samples and plays nothing). |
 | `instrument_presets` | Factory and user presets for an instrument (Mai Tai, Mojito, Presence…) by folder and name, from the preset folders on disk. |
 | `song_load_sounds` | Load sounds into a closed song's instrument tracks: see [Loading sounds](#loading-sounds). |
+| `song_mixer` | A saved song's mixer: every channel, where its output goes, and its sends with levels in dB. |
+| `song_mix_edit` | Route channels and add sends to existing buses or FX channels in a closed song: see [Editing the song file](#editing-the-song-file). |
 | `live_status` | Whether the bridge is reachable. If not, it says why. |
 | `live_song` | The open song as it is right now, unsaved changes included: title, file path, transport (playing, recording, loop, position, tempo, loop range, precount, preroll), track count, selected tracks. |
 | `live_tracks` | Tracks with media type, colour, mixer channel, number of takes, selection, and events (name, start, end, length in seconds, muted). |
@@ -42,9 +44,10 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_meters` | Peak dB for every channel. With `duration_ms`, it samples during playback and reports the highest peak and any clipping. |
 | `live_save`, `live_undo`, `live_redo` | Save (optionally as a new version), and undo or redo edits, with a step count. Check the result rather than counting undo steps: see [Undo](#undo). |
 | `live_plugins` / `live_add_plugin` | The installed plug-ins by name (PreSonus, VST and AU): effects, or instruments with `kind: "instrument"`. Add an effect to a channel's inserts by name; one undo removes it. |
-| `live_add_send` | Add an effect send: Studio One makes a new FX channel with the plug-in and a send to it (a reverb or delay send). Sending to an existing bus is not reachable from scripts, and this is not reliably undone. |
+| `live_add_send` | Add an effect send: Studio One makes a new FX channel with the plug-in and a send to it (a reverb or delay send). Sending to an existing bus is not reachable from scripts (use `live_reload_song` with `sends`), and this is not reliably undone. |
 | `live_add_instrument_track` | Add an instrument track with a new instance of an instrument by name (Mai Tai, Presence…). One undo removes both. |
 | `live_load_sounds` | Load a preset into an instrument track (or copy an Impact kit from another song), changing a silent Presence into a Mai Tai on the way if asked. Saves, closes and reopens the song: see [Loading sounds](#loading-sounds). |
+| `live_reload_song` | Close and reopen the open song safely, optionally routing channels, adding sends to existing buses or FX channels and loading sounds in between: see [Editing the song file](#editing-the-song-file). |
 | `live_inserts` / `live_bypass_insert` | Plug-ins on each channel (slot, name, bypassed), and bypass one slot or the whole rack. |
 | `live_sends` / `live_set_send` | Each channel's sends (destination name, level 0..1 and in dB, mute), and set a level or mute. |
 | `live_plugin_params` / `live_set_plugin_param` | A plug-in's parameters (value, display text like `"2.0:1"`, range, normalised value), and set one by display text, normalised value or raw value. Studio One cannot list a plug-in's parameters, so names come from its presets and Studio One's remote-control map, which covers the PreSonus plug-ins. For other plug-ins, pass the names. |
@@ -67,7 +70,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_channels` | Live mixer: volume, pan, mute, solo, record-arm, input monitoring, automation mode, and routing (input and output by name) for each channel. To change a track's output, use `live_track_edit` with `route`. |
 | `live_set_channel` | Set volume, pan, mute, solo, record-arm or input monitoring on a channel. |
 | `live_add_bus` | Create a bus for some tracks (their outputs are routed into it) or a VCA that controls them. One undo removes it and puts the routing back. |
-| `live_command` | Run any of the roughly 1,000 Studio One commands, e.g. `Transport/Start`, `Edit/Undo`, `File/Save` or `View/Console`. `check_only` reports whether one is enabled without running it. |
+| `live_command` | Run any of the roughly 1,000 Studio One commands, e.g. `Transport/Start`, `Edit/Undo`, `File/Save` or `View/Console`. `check_only` reports whether one is enabled without running it. Commands that close the song (File/Close, Revert, Quit) are queued to run just after the call returns. |
 | `live_list_commands` | Discover command names, optionally with whether each is enabled right now. |
 | `live_changes` | What changed in the song since the previous call: tracks added, removed, renamed or reordered, events on each track, mixer changes (levels, mute and solo, arm, monitor, automation mode, output, plug-ins), tempo, loop, markers and sections. It compares snapshots, so it sees what you did by hand as well, as net changes. |
 | `live_eval` | Run JavaScript inside Studio One to explore its object model. Opt-in only. |
@@ -218,6 +221,14 @@ Studio One 5.5 has no script call that loads a preset into an instrument: Load P
 - **Impact kits** live in sound sets whose index cannot be read from outside Studio One, so they cannot be browsed. Copy one from a track in another song that has it (`from_song`, `from_track`). By default every pad is put on Impact's first output, the only one a new Impact track has a mixer channel for (`pad_outputs: "keep"` leaves them). `copy_pads` copies a pad to another note, e.g. a tambourine on 48 to 70, where a shaker pattern plays.
 
 A track that is silent may also just be muted; check `live_channels` first. A full kit is louder than an empty Impact was, so check `live_meters` after loading.
+
+### Editing the song file
+
+Some changes have no script call, so they are made in the saved `.song`: sounds (above), a channel's output (`routes`), and a send to a bus or FX channel that already exists (`sends`, in dB, silent by default; a send that is already there has its level set). `song_mixer` lists the channels by label. A label that two channels share, a target that is not a bus, FX channel or output (`"main"` is the main out), or an edit that would make a loop is refused before anything is written.
+
+For a closed song use `song_mix_edit` / `song_load_sounds`. For the open one, `live_reload_song` does the whole pass: it stops the transport, saves if there is anything to save, checks every edit against the saved file, keeps it as `<song> before-edit.song.bak`, closes the song, writes the file, opens it again and waits for it. With nothing to change it just reloads the song from disk.
+
+**Closing a song from a script.** Run inside a bridge call, File/Close tears down the script that is running it, and Studio One 5.5.2 crashed (EXC_BAD_ACCESS in `jsengine`) doing exactly that right after a save. The bridge now hands song-closing commands to Studio One's `deferCommand`, which runs them after the call has returned. A Studio One still running an older bridge is refused rather than crashed: run `npm run install-device` and restart Studio One.
 
 ### Watching for changes
 

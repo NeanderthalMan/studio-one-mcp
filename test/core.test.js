@@ -100,6 +100,48 @@ test('command: runs, checks without running, and rejects unknown commands', () =
   assert.match(ask('command', { category: 'View' }).error, /required/);
 });
 
+test('File/Close is deferred until the bridge call has returned (it crashed Studio One run inline, mp-4st)', () => {
+  const host = fakeHost({ commands: [{ category: 'File', name: 'Close', enabled: true }, { category: 'File', name: 'Revert', enabled: false }, ...COMMANDS] });
+  const { get } = loadCore({ host, config: { mailbox: MAILBOX } });
+  const bridge = new (get('Bridge'))({ mailbox: MAILBOX }, null);
+  let closedDuringCall = false;
+  const ask = (id, op, args) => {
+    host.client.write('request.json', { id, op, args });
+    bridge.tick('test');
+    closedDuringCall ||= host.executed.some((e) => e.command === 'File/Close');
+    return host.client.read('response.json');
+  };
+  const r = ask('a', 'command', { category: 'File', name: 'Close' });
+  assert.deepEqual(r.result, { executed: true, deferred: true });
+  assert.equal(closedDuringCall, false, 'nothing closed while the script was running');
+  assert.deepEqual(host.deferred.map((d) => d.command), ['File/Close']);
+  host.runDeferred();
+  assert.deepEqual(host.executed.map((e) => e.command), ['File/Close']);
+  // A disabled closing command is not queued; other commands still run inline.
+  assert.deepEqual(ask('b', 'command', { category: 'File', name: 'Revert' }).result, { executed: false, deferred: true });
+  assert.equal(host.deferred.length, 0);
+  assert.deepEqual(ask('c', 'command', { category: 'Transport', name: 'Start' }).result, { executed: true });
+  // closeSong is File/Close, deferred, and an error when it cannot run.
+  assert.deepEqual(ask('d', 'closeSong', {}).result, { executed: true, deferred: true });
+  assert.deepEqual(ask('e', 'ping', {}).result.features, ['closeSong']);
+});
+
+test('closeSong refuses when File/Close is disabled, and a host without deferCommand never closes inline', () => {
+  const host = fakeHost({ commands: [{ category: 'File', name: 'Close', enabled: false }] });
+  const { get } = loadCore({ host, config: { mailbox: MAILBOX } });
+  const bridge = new (get('Bridge'))({ mailbox: MAILBOX }, null);
+  host.client.write('request.json', { id: 'a', op: 'closeSong', args: {} });
+  bridge.tick();
+  assert.match(host.client.read('response.json').error, /File\/Close is not available/);
+  const old = fakeHost({ commands: [{ category: 'File', name: 'Close', enabled: true }] });
+  delete old.Host.GUI.Commands.deferCommand;
+  const b2 = new (loadCore({ host: old, config: { mailbox: MAILBOX } }).get('Bridge'))({ mailbox: MAILBOX }, null);
+  old.client.write('request.json', { id: 'b', op: 'command', args: { category: 'File', name: 'Close' } });
+  b2.tick();
+  assert.match(old.client.read('response.json').error, /cannot be run safely/);
+  assert.deepEqual(old.executed, []);
+});
+
 test('command arguments are passed as Host.Attributes', () => {
   const { ask, host } = setup();
   ask('command', { category: 'Transport', name: 'Start', args: ['State', true] });

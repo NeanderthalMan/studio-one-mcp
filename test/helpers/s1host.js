@@ -113,6 +113,7 @@ export function fakeHost({ commands = [], document = null, plugins = [] } = {}) 
   const files = new Map(); // url string -> contents
   const logs = [];
   const executed = [];
+  const deferred = [];
   const key = (c, n) => `${c}/${n}`;
   const table = new Map(commands.map((c) => [key(c.category, c.name), c]));
 
@@ -142,6 +143,14 @@ export function fakeHost({ commands = [], document = null, plugins = [] } = {}) 
           if (cmd.run) cmd.run();
           return true;
         },
+        // Queued for after the script call returns; the test runs them with runDeferred().
+        deferCommand: (c, n, checkOnly, args) => {
+          const cmd = table.get(key(c, n));
+          if (!cmd) return false;
+          if (checkOnly) return !!cmd.enabled;
+          deferred.push({ command: key(c, n), args, cmd });
+          return true;
+        },
         newCommandIterator: () => {
           const list = [...table.values()];
           let i = 0;
@@ -163,7 +172,14 @@ export function fakeHost({ commands = [], document = null, plugins = [] } = {}) 
     },
     raw: (name) => files.get(MAILBOX + name),
   };
-  return { Host, files, logs, executed, client };
+  const runDeferred = () => {
+    for (const d of deferred.splice(0)) {
+      if (!d.cmd.enabled) continue;
+      executed.push({ command: d.command, args: d.args, deferred: true });
+      if (d.cmd.run) d.cmd.run();
+    }
+  };
+  return { Host, files, logs, executed, deferred, runDeferred, client };
 }
 
 // A plug-in's parameters as the Device component showed them on 5.5.2:
