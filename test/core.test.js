@@ -123,7 +123,7 @@ test('File/Close is deferred until the bridge call has returned (it crashed Stud
   assert.deepEqual(ask('c', 'command', { category: 'Transport', name: 'Start' }).result, { executed: true });
   // closeSong is File/Close, deferred, and an error when it cannot run.
   assert.deepEqual(ask('d', 'closeSong', {}).result, { executed: true, deferred: true });
-  assert.deepEqual(ask('e', 'ping', {}).result.features, ['closeSong']);
+  assert.deepEqual(ask('e', 'ping', {}).result.features, ['closeSong', 'instrumentParams']);
 });
 
 test('closeSong refuses when File/Close is disabled, and a host without deferCommand never closes inline', () => {

@@ -76,3 +76,10 @@ test('each mixer channel strip carries inserts and sends sub-banks', () => {
   const strip = [...walk(bank)].find((n) => n.tag === 'Strip' && kids(n, 'Bank').length);
   assert.deepEqual(kids(strip, 'Bank').map((b) => [b.attrs.target, b.attrs.name]), [['Inserts', 'inserts'], ['Sends', 'sends']]);
 });
+
+test('the selected track\'s instrument is mapped (MusicTrackDevice FocusInstrument)', () => {
+  const dm = [...walk(surface)].find((n) => n.tag === 'DeviceMapping' && n.attrs.device === 'MusicTrackDevice');
+  assert.equal(dm.attrs.name, 'musicTrack');
+  assert.deepEqual(kids(dm, 'Bank').map((b) => [b.attrs.target, b.attrs.name]), [['FocusChannel', 'focusChannel'], ['FocusInstrument', 'focusInstrument']]);
+  for (const b of kids(dm, 'Bank')) assert.equal(kids(b, 'Strip').length, 1);
+});

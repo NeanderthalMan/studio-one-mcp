@@ -15,6 +15,7 @@ import { listSongs, resolveSong, songFolder } from './library.js';
 import { bridgeStatus, call } from './bridge.js';
 import { midiPort } from './midi.js';
 import { pluginParamNames } from './plugins.js';
+import { instrumentParams, setInstrumentParam } from './instrumentparams.js';
 import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets, loadSounds } from './instruments.js';
 import { songMixer, mixEdit, fileMixEdit } from './mixfile.js';
 import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
@@ -645,6 +646,30 @@ server.tool(
     if (given.length !== 1) throw new Error('give exactly one of text, normalized or value');
     return call('setPluginParam', a);
   }),
+);
+
+server.tool(
+  'live_instrument_params',
+  "Parameters of the instrument a track plays in the running Studio One (Presence glide, mono, LFO depth; Mai Tai filter...): name, value, display text, range and normalised value. Studio One only exposes the selected track's instrument, so this SELECTS the track (and leaves it selected). Names are the ones the instrument lists, plus any its presets know; pass `params` for exact names instead.",
+  {
+    track: z.string().describe('Exact track name'),
+    filter: z.string().optional().describe('Only parameters whose name contains this (e.g. "glide", "lfo")'),
+    params: z.array(z.string()).optional().describe('Exact parameter names to read instead of the discovered ones'),
+  },
+  guard((a) => instrumentParams(call, a)),
+);
+
+server.tool(
+  'live_set_instrument_param',
+  "Set one parameter of the instrument a track plays in the running Studio One (names from live_instrument_params); selects the track. Give exactly one of: text, as Studio One displays it (e.g. \"On\", \"120 ms\"); normalized, 0..1; or value, the raw value within its min..max. Returns before/after; to revert, set the \"before\" value.",
+  {
+    track: z.string().describe('Exact track name'),
+    param: z.string(),
+    text: z.string().optional(),
+    normalized: z.number().optional(),
+    value: z.number().optional(),
+  },
+  guard((a) => setInstrumentParam(call, a)),
 );
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

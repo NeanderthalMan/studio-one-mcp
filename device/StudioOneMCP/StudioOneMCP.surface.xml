@@ -5,7 +5,8 @@
      every press lands in the component's paramChanged. <Value> would be the
      wrong element here: it maps param -> control (LEDs), not control -> param.
      The mixer mapping gives the script every console channel,
-     with its insert slots and sends. -->
+     with its insert slots and sends; the music-track mapping gives it the
+     selected track's instrument. -->
 <ControlSurface>
 	<Controls>
 		<Control name="bridgeTick" type="trigger" options="receive">
@@ -31,6 +32,13 @@
 					</Strip>
 				</foreach>
 			</ScrollBank>
+		</DeviceMapping>
+		<!-- The selected track's instrument (as Studio One's ATOM and Komplete
+		     Kontrol scripts map it). There is no bank of every track's instrument,
+		     so the bridge selects a track and then reads this. -->
+		<DeviceMapping device="MusicTrackDevice" name="musicTrack">
+			<Bank target="FocusChannel" name="focusChannel"><Strip/></Bank>
+			<Bank target="FocusInstrument" name="focusInstrument"><Strip/></Bank>
 		</DeviceMapping>
 	</Mappings>
 </ControlSurface>

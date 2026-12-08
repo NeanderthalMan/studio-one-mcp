@@ -131,7 +131,7 @@ class Bridge {
 
     handle(op, args) {
         switch (op) {
-            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong"] };
+            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong", "instrumentParams"] };
             case "channels": return this.fromComponent(c => c.channels());
             case "setChannel": return this.fromComponent(c => c.setChannel(args));
             case "command": return this.command(args);
@@ -171,6 +171,8 @@ class Bridge {
             case "setAutomation": return this.fromComponent(c => c.setAutomation(args));
             case "pluginParams": return this.fromComponent(c => c.pluginParams(args));
             case "setPluginParam": return this.fromComponent(c => c.setPluginParam(args));
+            case "instrumentParams": return this.fromComponent(c => c.instrumentParams(args));
+            case "setInstrumentParam": return this.fromComponent(c => c.setInstrumentParam(args));
             case "eval": return this.evaluate(args);
             default: return fail("unknown op: " + op);
         }

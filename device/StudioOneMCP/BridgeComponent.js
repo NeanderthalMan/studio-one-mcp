@@ -319,6 +319,115 @@ class BridgeComponent extends PreSonus.ControlSurfaceComponent {
         return { channel: args.channel, slot: args.slot, plugin: plug.name, param: String(args.param), before: before, after: this.paramInfo(p) };
     }
 
+    // ---- the selected track's instrument ----------------------------------------
+    //
+    // The surface's music-track mapping has one strip for the instrument of the
+    // track in focus (FocusInstrument, as the ATOM and Komplete Kontrol scripts use
+    // it); there is no bank of every instrument. So the server selects the track
+    // first (selectTrack) and asks here in a following call, once Studio One has
+    // moved the focus. The strip lists its parameters by index (getParamCount /
+    // getParamTitle). Values come from the instrument's component like an insert's
+    // (findParameter: value, text, range, normalised); a name it does not answer to
+    // falls back to the strip's own getParamValue / setParamValue, value only.
+    // Not yet checked against a running Studio One (mp-loy): which of these paths
+    // answers for Presence and Mai Tai is what live_instrument_params' `reachable`
+    // reports.
+
+    focusInstrument() {
+        const model = this.hostComponent && this.hostComponent.model;
+        if (!model) return { error: "surface model not available" };
+        const mapping = model.root.find("musicTrack");
+        const bank = mapping && typeof mapping.find === "function" ? mapping.find("focusInstrument") : null;
+        if (!bank || typeof bank.getElement !== "function") return { error: "the instrument mapping is not available: reinstall the device, then restart Studio One" };
+        const el = bank.getElement(0);
+        if (!el || typeof el.isConnected !== "function" || !el.isConnected()) return { error: "no instrument in focus (the selected track plays none)" };
+        const comp = el.component;
+        let dev = comp && typeof comp.find === "function" ? comp.find("Device") : null;
+        if (!dev || typeof dev.findParameter !== "function") dev = comp && typeof comp.findParameter === "function" ? comp : null;
+        const titles = [];
+        if (typeof el.getParamCount === "function" && typeof el.getParamTitle === "function") {
+            const n = Math.min(Number(el.getParamCount()) || 0, 2048);
+            for (let i = 0; i < n; i++) {
+                const t = el.getParamTitle(i);
+                if (t !== undefined && t !== null && String(t) !== "") titles.push(String(t));
+            }
+        }
+        let name = this.readParam(el, PreSonus.ParamID.kInsertName);
+        if ((name === null || String(name) === "") && comp && typeof comp.title === "string") name = comp.title;
+        return { el: el, device: dev, titles: titles, name: name === null || name === undefined || String(name) === "" ? null : String(name) };
+    }
+
+    focusChannelLabel() {
+        const model = this.hostComponent && this.hostComponent.model;
+        const mapping = model ? model.root.find("musicTrack") : null;
+        const bank = mapping && typeof mapping.find === "function" ? mapping.find("focusChannel") : null;
+        const el = bank && typeof bank.getElement === "function" ? bank.getElement(0) : null;
+        if (!el || typeof el.isConnected !== "function" || !el.isConnected()) return null;
+        const v = this.readParam(el, PreSonus.ParamID.kLabel);
+        return v === null ? null : String(v);
+    }
+
+    instrumentParam(inst, n) {
+        const p = inst.device ? inst.device.findParameter(n) : null;
+        if (p) return { param: p, info: this.paramInfo(p) };
+        if (typeof inst.el.getParamValue !== "function") return null;
+        const v = this.readParam(inst.el, n);
+        if (v === null) return null;
+        return { param: null, info: { name: n, value: v, text: null, min: null, max: null, normalized: null } };
+    }
+
+    // { names }: read these (none given: the strip's own titles).
+    instrumentParams(args) {
+        const inst = this.focusInstrument();
+        if (inst.error) return inst;
+        const names = Array.isArray(args && args.names) ? args.names.map(String) : inst.titles;
+        const params = [];
+        const missing = [];
+        for (const n of names) {
+            const got = this.instrumentParam(inst, n);
+            if (got) params.push(got.info);
+            else missing.push(n);
+        }
+        return {
+            instrument: inst.name, channel: this.focusChannelLabel(), titles: inst.titles,
+            reachable: { device: !!inst.device, titles: inst.titles.length > 0 },
+            params: params, missing: missing,
+        };
+    }
+
+    // { param, and one of text | normalized | value } on the instrument in focus.
+    setInstrumentParam(args) {
+        const inst = this.focusInstrument();
+        if (inst.error) return inst;
+        const n = String(args.param);
+        const got = this.instrumentParam(inst, n);
+        const label = inst.name || "the instrument";
+        if (!got) return { error: "no parameter " + n + " on " + label + " (live_instrument_params lists them)" };
+        const p = got.param;
+        if (p) {
+            if (args.text !== undefined) {
+                if (typeof p.fromString !== "function") return { error: "parameter " + n + " does not take text" };
+                p.fromString(String(args.text), true);
+            } else if (args.normalized !== undefined) {
+                if (typeof args.normalized !== "number" || args.normalized < 0 || args.normalized > 1) return { error: "normalized must be 0..1" };
+                if (typeof p.setNormalized !== "function") return { error: "parameter " + n + " has no normalised value" };
+                p.setNormalized(args.normalized, true);
+            } else if (args.value !== undefined) {
+                if (typeof p.setValue !== "function") return { error: "parameter " + n + " cannot be set" };
+                p.setValue(args.value, true);
+            } else {
+                return { error: "give one of text, normalized or value" };
+            }
+        } else {
+            // Only the strip answers to this name: raw values only.
+            if (args.value === undefined) return { error: "parameter " + n + " on " + label + " takes only value here (no text or normalised value)" };
+            if (typeof inst.el.setParamValue !== "function") return { error: "parameter " + n + " cannot be set" };
+            inst.el.setParamValue(n, args.value);
+        }
+        const after = this.instrumentParam(inst, n);
+        return { instrument: inst.name, channel: this.focusChannelLabel(), param: n, before: got.info, after: after ? after.info : null };
+    }
+
     setChannel(args) {
         const fields = { volume: PreSonus.ParamID.kVolume, pan: PreSonus.ParamID.kPan, mute: "mute", solo: "solo", recordArmed: PreSonus.ParamID.kRecord, monitor: "monitor" };
         const param = fields[args.field];
