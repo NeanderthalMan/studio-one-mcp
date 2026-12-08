@@ -51,7 +51,7 @@ export function call(op, args = {}, { timeoutMs = 5000, dir = mailboxDir, nudge 
         return res.result;
       }
     }
-    throw new Error(`Studio One did not answer "${op}" within ${timeoutMs}ms. Is it running, with the MCP Bridge device receiving from the MIDI bus?`);
+    throw new Error(`Studio One did not answer "${op}" within ${timeoutMs}ms. First check that a song is open in Studio One: the bridge only answers while a song is open (not on the Start page, and not after the last song is closed), so open any song. Then check it is running, with the MCP Bridge device receiving from the MIDI bus.`);
   };
   const p = queue.then(run, run);
   queue = p.catch(() => {});
