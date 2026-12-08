@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { pathToFileURL } from 'node:url';
 import { zipSync, unzipSync, strToU8 } from 'fflate';
+import { fakeStudioOne } from './helpers/studioone.js';
 import {
   songInstruments, loadSounds, fileLoadSounds, liveLoadSounds, listPresets, resolvePreset, readArchive, writeArchive, KNOWN_INSTRUMENTS,
 } from '../src/instruments.js';
@@ -239,47 +239,58 @@ test('fileLoadSounds writes the song and keeps every earlier version as a number
   assert.equal(songInstruments(readFileSync(path))[2].sound, 'Blade Brass');
 });
 
-function fakeStudioOne(path, { closes = true } = {}) {
-  const log = [];
-  let open = true;
-  const call = async (op, args = {}) => {
-    log.push(args.category ? `${op} ${args.category}/${args.name}` : op);
-    if (!open) throw new Error('Studio One did not answer');
-    if (op === 'song') return { title: 'Tune', fileUrl: pathToFileURL(path).href, transport: { playing: true } };
-    if (op === 'command' && args.name === 'Close' && closes) open = false;
-    return {};
-  };
-  const reopen = async (p) => {
-    log.push(`reopen ${p === path}`);
-    open = true;
-  };
-  return { call, reopen, log };
-}
-
 test('liveLoadSounds: stops, saves, closes, writes, reopens and waits for the song', async () => {
   const roots = [library()];
   const dir = mkdtempSync(join(tmpdir(), 's1live-'));
   const path = join(dir, 'Tune.song');
   writeFileSync(path, song());
   const s1 = fakeStudioOne(path);
-  const r = await liveLoadSounds(s1.call, [{ track: 'Keys', preset: 'Mai Rhodorgan' }], { roots, reopen: s1.reopen, wait: async () => {} });
-  assert.deepEqual(s1.log, ['song', 'command Transport/Stop', 'save', 'command File/Close', 'song', 'reopen true', 'song']);
+  const r = await liveLoadSounds(s1.call, [{ track: 'Keys', preset: 'Mai Rhodorgan' }], { roots, ...s1.opts });
+  assert.deepEqual(s1.log, ['song', 'command Transport/Stop', 'command File/Save?', 'save', 'closeSong', 'reopen true', 'song']);
   assert.equal(r.reopened, true);
+  assert.equal(r.saved, true);
   assert.ok(existsSync(r.backup));
+  assert.match(r.backup, /Tune before-sounds\.song\.bak$/);
   assert.equal(songInstruments(readFileSync(path))[2].instrument, 'Mai Tai 2');
 });
 
-test('liveLoadSounds: a bad request or a song that will not close leaves the file alone', async () => {
+test('a close the bridge does not mark is seen from the bridge going quiet', async () => {
+  const roots = [library()];
+  const dir = mkdtempSync(join(tmpdir(), 's1live-'));
+  const path = join(dir, 'Tune.song');
+  writeFileSync(path, song());
+  const s1 = fakeStudioOne(path, { marksClosed: false });
+  const r = await liveLoadSounds(s1.call, [{ track: 'Keys', preset: 'Mai Rhodorgan' }], { roots, ...s1.opts });
+  assert.deepEqual(s1.log.slice(4), ['closeSong', 'song', 'song', 'song', 'reopen true', 'song']);
+  assert.equal(r.reopened, true);
+});
+
+test('liveLoadSounds on an unmodified song skips the save File/Save would refuse (mp-clj)', async () => {
+  const roots = [library()];
+  const dir = mkdtempSync(join(tmpdir(), 's1live-'));
+  const path = join(dir, 'Tune.song');
+  writeFileSync(path, song());
+  const s1 = fakeStudioOne(path, { dirty: false });
+  const r = await liveLoadSounds(s1.call, [{ track: 'Keys', preset: 'Mai Rhodorgan' }], { roots, ...s1.opts });
+  assert.ok(!s1.log.includes('save'));
+  assert.equal(r.saved, false);
+  assert.equal(r.reopened, true);
+});
+
+test('liveLoadSounds: a bad request, an old bridge, or a song that will not close leaves the file alone', async () => {
   const roots = [library()];
   const dir = mkdtempSync(join(tmpdir(), 's1live-'));
   const path = join(dir, 'Tune.song');
   const original = song();
   writeFileSync(path, original);
   const bad = fakeStudioOne(path);
-  await assert.rejects(liveLoadSounds(bad.call, [{ track: 'Drums', preset: 'Mai Rhodorgan' }], { roots, reopen: bad.reopen, wait: async () => {} }), /different outputs/);
-  assert.ok(!bad.log.includes('command File/Close'));
+  await assert.rejects(liveLoadSounds(bad.call, [{ track: 'Drums', preset: 'Mai Rhodorgan' }], { roots, ...bad.opts }), /different outputs/);
+  assert.ok(!bad.log.includes('closeSong'));
+  const old = fakeStudioOne(path, { bridge: 'old' });
+  await assert.rejects(liveLoadSounds(old.call, [{ track: 'Keys', preset: 'Mai Rhodorgan' }], { roots, ...old.opts }), /install-device/);
+  assert.ok(!old.log.some((l) => l.includes('File/Close')), 'never falls back to File/Close inline');
   const stuck = fakeStudioOne(path, { closes: false });
-  await assert.rejects(liveLoadSounds(stuck.call, [{ track: 'Keys', preset: 'Mai Rhodorgan' }], { roots, reopen: stuck.reopen, wait: async () => {} }), /did not close "Tune".*Nothing was written/);
+  await assert.rejects(liveLoadSounds(stuck.call, [{ track: 'Keys', preset: 'Mai Rhodorgan' }], { roots, ...stuck.opts, closeTimeoutMs: 5000 }), /did not close "Tune".*Nothing was written/);
   assert.deepEqual(readFileSync(path), original);
 });
 

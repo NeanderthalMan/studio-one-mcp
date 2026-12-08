@@ -15,7 +15,9 @@ import { listSongs, resolveSong, songFolder } from './library.js';
 import { bridgeStatus, call } from './bridge.js';
 import { midiPort } from './midi.js';
 import { pluginParamNames } from './plugins.js';
-import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets } from './instruments.js';
+import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets, loadSounds } from './instruments.js';
+import { songMixer, mixEdit, fileMixEdit } from './mixfile.js';
+import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
 import { tempo } from './tempo.js';
 import { trackEdit, addBus, trackTask, addInstrumentTrack, addPlugin, addFxSend, createPart, addNotes } from './tracks.js';
@@ -496,7 +498,7 @@ server.tool(
 
 server.tool(
   'live_add_send',
-  "Add an effect send to a channel in the running Studio One: Studio One makes a new FX channel with the plug-in (by name, from live_plugins) and a send to it, e.g. a reverb or delay send. Returns the FX channel and the channel's sends (set the level with live_set_send). Sending to an existing bus or FX channel cannot be scripted. Not reliably undone by live_undo, so ask before adding when the user has not clearly asked for it.",
+  "Add an effect send to a channel in the running Studio One: Studio One makes a new FX channel with the plug-in (by name, from live_plugins) and a send to it, e.g. a reverb or delay send. Returns the FX channel and the channel's sends (set the level with live_set_send). To send to an existing bus or FX channel use live_reload_song with sends (a song-file edit). Not reliably undone by live_undo, so ask before adding when the user has not clearly asked for it.",
   { channel: z.string().describe('Exact channel label'), plugin: z.string().describe('Effect for the new FX channel, e.g. "Room Reverb", "Analog Delay"') },
   guard((a) => addFxSend(call, a)),
 );
@@ -513,6 +515,55 @@ server.tool(
   SOUNDS_HELP + 'For the song open in Studio One, which has no way to load a preset without a dialog: this stops the transport, SAVES the song, closes it, writes the sounds into the file (keeping the old one as "<song> before-sounds.song.bak"), and opens it again (about 10-30 s). Undo history is lost. Everything is checked before the song is closed. Afterwards play it and check live_meters: a full kit is louder than an empty one.',
   { sounds: SOUNDS },
   guard(({ sounds }) => liveLoadSounds(call, sounds, { resolveSongPath: (s) => resolveSong(s).path })),
+);
+
+const ROUTES = z
+  .array(z.object({ channel: z.string().describe('Channel label (track, instrument, bus or FX channel)'), to: z.string().describe('Bus, FX channel or output label; "main" is the main out') }))
+  .describe("Set each channel's output");
+const SENDS = z
+  .array(
+    z.object({
+      channel: z.string().describe('Channel label to send from'),
+      to: z.string().describe('Existing bus or FX channel label'),
+      level_db: z.number().max(10).optional().describe('Send level in dB (default -inf, i.e. silent until raised)'),
+      prefader: z.boolean().optional(),
+    }),
+  )
+  .describe('Add a send to an existing bus or FX channel; one that already exists there has its level / pre-fader set instead');
+const MIX_HELP =
+  'Routes and sends are written into Devices/audiomixer.xml by channel label (song_mixer lists them); a change that would make a loop, or a label that is ambiguous, is refused before anything is written. ';
+
+server.tool(
+  'song_mixer',
+  "The mixer of a saved song: every channel (audio, instrument, bus, fx, output), where its output goes and its sends with levels in dB. Reflects the last save. For the running song's levels use live_channels / live_sends.",
+  { song: z.string().describe('Song title or .song path') },
+  guard(({ song }) => songMixer(readFileSync(resolveSong(song).path))),
+);
+
+server.tool(
+  'song_mix_edit',
+  MIX_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_reload_song; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-mix.song.bak".',
+  { song: z.string().describe('Song title or .song path'), routes: ROUTES.optional(), sends: SENDS.optional() },
+  guard(({ song, routes, sends }) => fileMixEdit(resolveSong(song).path, { routes, sends })),
+);
+
+server.tool(
+  'live_reload_song',
+  "The safe way to close and reopen the song open in Studio One, optionally changing it in between: stops the transport, saves (when there is anything to save), closes the song through the bridge (deferred: File/Close run from a script crashed Studio One), applies routes, sends and sounds to the saved file, opens it again and waits for it (about 10-30 s). " +
+    MIX_HELP + 'sounds as in live_load_sounds. Everything is checked against the saved file before the song is closed; the old file is kept as "<song> before-edit.song.bak". Undo history is lost. With nothing to change it just reloads the song from disk.',
+  { routes: ROUTES.optional(), sends: SENDS.optional(), sounds: SOUNDS.optional() },
+  guard(({ routes = [], sends = [], sounds = [] }) => {
+    const resolveSongPath = (s) => resolveSong(s).path;
+    const edit = routes.length || sends.length || sounds.length
+      ? (buf) => {
+          const out = {};
+          if (sounds.length) ({ buffer: buf, loaded: out.loaded } = loadSounds(buf, sounds, { resolveSongPath }));
+          if (routes.length || sends.length) ({ buffer: buf, changes: out.changes } = mixEdit(buf, { routes, sends }));
+          return { buffer: buf, ...out };
+        }
+      : null;
+    return liveEditSong(call, edit);
+  }),
 );
 
 const PART_NOTES = z
@@ -636,14 +687,31 @@ server.tool(
 
 server.tool(
   'live_command',
-  'Run any Studio One command by category and name, exactly as listed in Studio One → Keyboard Shortcuts (e.g. Transport/Start, Transport/Stop, Transport/Record, Edit/Undo, File/Save, View/Console). Use live_list_commands to discover names. With check_only, only reports whether the command is currently enabled, without running it.',
+  'Run any Studio One command by category and name, exactly as listed in Studio One → Keyboard Shortcuts (e.g. Transport/Start, Transport/Stop, Transport/Record, Edit/Undo, File/Save, View/Console). Use live_list_commands to discover names. With check_only, only reports whether the command is currently enabled, without running it. Commands that close the song (File/Close, Revert, Quit) are queued to run just after the call returns ({deferred: true}); to close and reopen a song, use live_reload_song.',
   {
     category: z.string(),
     name: z.string(),
     check_only: z.boolean().optional().describe('Report {enabled} without executing'),
     args: z.array(z.any()).optional().describe('Optional flat [key, value, key, value…] command arguments'),
   },
-  guard(({ check_only, ...a }) => call('command', { ...a, checkOnly: !!check_only })),
+  guard(async ({ check_only, ...a }) => {
+    // Closing the song from inside a bridge call crashed Studio One (mp-4st): the
+    // bridge defers it, and an older bridge that cannot is refused.
+    if (!check_only && closesSong(a.category, a.name)) {
+      if (!/^file$/i.test(a.category) || !/^close$/i.test(a.name)) {
+        const ping = await call('ping', {}, { timeoutMs: 2500 });
+        if (!ping?.features?.includes('closeSong')) throw new Error(OLD_BRIDGE);
+        return call('command', a);
+      }
+      try {
+        return await call('closeSong', {});
+      } catch (e) {
+        if (/unknown op: closeSong/.test(e.message)) throw new Error(OLD_BRIDGE);
+        throw e;
+      }
+    }
+    return call('command', { ...a, checkOnly: !!check_only });
+  }),
 );
 
 server.tool(

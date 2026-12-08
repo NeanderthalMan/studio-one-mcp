@@ -17,11 +17,9 @@
 // of the file stays byte-for-byte as Studio One wrote it.
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, copyFileSync } from 'node:fs';
 import { join, basename, dirname, relative, sep } from 'node:path';
-import { platform } from 'node:os';
-import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { unzipSync, zipSync, strToU8 } from 'fflate';
-import { presetRoots, studioOneApps } from './paths.js';
+import { presetRoots } from './paths.js';
+import { liveEditSong, backupPath, reopenSong } from './reload.js';
 
 // Instruments whose class and outputs are known, so a track can be changed into
 // one of them from a .preset file alone. Taken from songs saved by Studio One 5.5.2.
@@ -77,7 +75,7 @@ export function writeArchive(entries) {
   return Buffer.from(zipSync(files));
 }
 
-class Archive {
+export class Archive {
   constructor(buf) {
     this.entries = readArchive(buf);
   }
@@ -449,92 +447,22 @@ export function loadSounds(songBuf, requests, opts = {}) {
 
 // ---- live ---------------------------------------------------------------
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function backupPath(song) {
-  const base = song.replace(/\.song$/i, '');
-  for (let n = 1; ; n++) {
-    const p = `${base} before-sounds${n > 1 ? ` ${n}` : ''}.song.bak`;
-    if (!existsSync(p)) return p;
-  }
-}
-
 // A closed song on disk: write the sounds in, keeping the old file as a backup.
 export function fileLoadSounds(path, requests, opts = {}) {
   const { buffer, loaded } = loadSounds(readFileSync(path), requests, opts);
-  const backup = backupPath(path);
+  const backup = backupPath(path, 'sounds');
   copyFileSync(path, backup);
   writeFileSync(path, buffer);
   return { song: path, backup, loaded };
 }
 
-export function reopenSong(path) {
-  return new Promise((resolve, reject) => {
-    const done = (e) => (e ? reject(e) : resolve());
-    if (platform() === 'darwin') {
-      const app = studioOneApps()[0];
-      const args = app ? ['-a', app.replace(/\/Contents$/, ''), path] : [path];
-      execFile('open', args, done);
-    } else if (platform() === 'win32') {
-      execFile('cmd', ['/c', 'start', '""', path], done);
-    } else reject(new Error('Reopening Studio One is only done on macOS and Windows'));
-  });
-}
+export { reopenSong };
 
-// The song open in Studio One: stop, save, rewrite the saved file, close it,
-// write it, open it again and wait for the bridge. The previous file is kept as
+// The song open in Studio One: the save / close / edit / reopen pass of
+// reload.js, with the sounds as its edit. The previous file is kept as
 // "<song> before-sounds.song.bak".
-export async function liveLoadSounds(call, requests, { roots, resolveSongPath, reopen = reopenSong, wait = sleep, openTimeoutMs = 90000 } = {}) {
-  const song = await call('song');
-  if (!song.fileUrl) throw new Error('The open song has never been saved; save it once (File/Save As) so it has a file');
-  const file = fileURLToPath(song.fileUrl);
-  const t = song.transport || {};
-  if (t.recording) throw new Error('Studio One is recording; stop first');
-  if (t.playing) await call('command', { category: 'Transport', name: 'Stop' });
-  await call('save', { newVersion: false });
-
-  // Everything is checked against the saved file before the song is closed.
-  const before = readFileSync(file);
-  const { buffer, loaded } = loadSounds(before, requests, { roots, resolveSongPath });
-  const backup = backupPath(file);
-  copyFileSync(file, backup);
-
-  try {
-    await call('command', { category: 'File', name: 'Close' });
-  } catch {
-    // The bridge can go quiet as the song closes; the check below decides.
-  }
-  await wait(1500);
-  try {
-    const still = await call('song', {}, { timeoutMs: 2000 });
-    if (still && still.fileUrl === song.fileUrl) throw new Error('still-open');
-  } catch (e) {
-    if (e.message === 'still-open') throw new Error(`Studio One did not close "${song.title}" (a dialog may be open). Nothing was written; backup at ${backup}`);
-  }
-  writeFileSync(file, buffer);
-  await reopen(file);
-
-  const until = Date.now() + openTimeoutMs;
-  let reopened = false;
-  while (Date.now() < until) {
-    await wait(2000);
-    try {
-      const s = await call('song', {}, { timeoutMs: 3000 });
-      if (s && s.fileUrl === song.fileUrl) {
-        reopened = true;
-        break;
-      }
-    } catch {
-      // not open yet
-    }
-  }
-  return {
-    song: file,
-    backup,
-    loaded,
-    reopened,
-    note: reopened
-      ? 'Play the song and check live_meters: a loaded kit can be louder than the empty instrument was.'
-      : `Studio One has not reopened the song yet; open ${file} by hand. The file is written.`,
-  };
+export async function liveLoadSounds(call, requests, { roots, resolveSongPath, ...pass } = {}) {
+  const r = await liveEditSong(call, (buf) => loadSounds(buf, requests, { roots, resolveSongPath }), { backupAs: 'sounds', ...pass });
+  if (r.reopened) r.note = 'Play the song and check live_meters: a loaded kit can be louder than the empty instrument was.';
+  return r;
 }
