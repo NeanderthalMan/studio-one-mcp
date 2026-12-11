@@ -11,11 +11,12 @@ import { fileURLToPath } from 'node:url';
 import { unzipSync, strFromU8 } from 'fflate';
 import { parseXml, kids, child, byXid, walk, num } from './xml.js';
 import { decodeUbjson } from './ubjson.js';
+import { readChordTrack, readKeySignatures } from './chords.js';
 
 const round = (n, d = 3) => (Number.isFinite(n) ? Math.round(n * 10 ** d) / 10 ** d : n);
 
-export function openSongArchive(path) {
-  const entries = unzipSync(readFileSync(path));
+export function openSongArchive(path, buffer = null) {
+  const entries = unzipSync(buffer ? new Uint8Array(buffer) : readFileSync(path));
   const text = (name) => (entries[name] ? strFromU8(entries[name]) : null);
   const raw = (name) => entries[name] || null;
   const xml = (name) => {
@@ -91,6 +92,45 @@ export function buildTimeline(songRoot) {
     return { beats: round(beats), bar: b.bar, beat: b.beat, seconds: round(beatsToSeconds(beats)) };
   };
 
+  // Bar (1-based), beat in the bar (1-based, in denominator units) and sixteenth
+  // (1-based) -> quarter-note beats, the inverse of beatsToBar.
+  const barToBeats = (bar, beat = 1, sixteenth = 1) => {
+    let first = 1;
+    for (let i = 0; i < sigSegs.length; i++) {
+      const seg = sigSegs[i];
+      const barLen = (seg.num * 4) / seg.den;
+      const end = i + 1 < sigSegs.length ? sigSegs[i + 1].start : Infinity;
+      const bars = Number.isFinite(end) ? Math.round((end - seg.start) / barLen) : Infinity;
+      if (bar < first + bars) return seg.start + (bar - first) * barLen + ((beat - 1) * 4) / seg.den + (sixteenth - 1) * 0.25;
+      first += bars;
+    }
+    return 0;
+  };
+
+  // Where each bar starts, in beats, from bar 1 up to (and past) `endBeats`.
+  const barStarts = (endBeats) => {
+    const out = [];
+    for (let bar = 1; ; bar++) {
+      const b = barToBeats(bar);
+      out.push(b);
+      if (b >= endBeats || bar > 100000) return out;
+    }
+  };
+
+  // A position as tools take it: seconds (number) or bars like "9", "9.3" or "9.1.1.0".
+  const toBeats = (pos) => {
+    if (typeof pos === 'number') {
+      if (!(pos >= 0)) throw new Error('positions are >= 0 seconds');
+      return secondsToBeats(pos);
+    }
+    const m = typeof pos === 'string' && /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+))?$/.exec(pos.trim());
+    if (!m) throw new Error(`position must be seconds or bars like "9.1.1.0", not ${JSON.stringify(pos)}`);
+    const [bar, beat = 1, sixteenth = 1, ticks = 0] = m.slice(1).map((x) => (x === undefined ? undefined : Number(x)));
+    if (bar < 1 || beat < 1 || sixteenth < 1) throw new Error(`bars, beats and sixteenths count from 1: ${pos}`);
+    if (ticks) throw new Error(`ticks are not supported in ${pos}; give bar.beat.sixteenth`);
+    return barToBeats(bar, beat, sixteenth);
+  };
+
   return {
     tempo: tempoSegs.map((s) => ({ atBeat: s.start, bpm: round(60 / s.secPerBeat, 2), ramp: s.curve !== 0 })),
     timeSignatures: sigSegs.map((s) => ({ atBeat: s.start, signature: `${s.num}/${s.den}` })),
@@ -98,6 +138,8 @@ export function buildTimeline(songRoot) {
     lengthSeconds: num(root && root.attrs.length, null),
     at,
     atSeconds: (secs) => at(secondsToBeats(secs)),
+    toBeats,
+    barStarts,
     span: (start, length) => ({
       start: at(start),
       lengthBeats: round(length),
@@ -333,8 +375,9 @@ export function readMixer(mixerRoot, zip = null) {
 
 // ---- top level ----------------------------------------------------------------
 
-export function readSong(path) {
-  const zip = openSongArchive(path);
+// `buffer`: read these bytes instead of the file (a song about to be written back).
+export function readSong(path, { buffer = null } = {}) {
+  const zip = openSongArchive(path, buffer);
   const song = zip.xml('Song/song.xml');
   if (!song) throw new Error(`${path}: no Song/song.xml — not a Studio One song`);
   const t = buildTimeline(song);
@@ -358,21 +401,25 @@ export function readSong(path) {
   const tracks = kids(byXid(root, 'Tracks')).map((tr) => readTrack(tr, t, media));
   const markerTrack = tracks.find((tr) => tr.type === 'MarkerTrack');
   const arranger = tracks.find((tr) => tr.type === 'ArrangerTrack');
+  const chordTrack = tracks.find((tr) => tr.type === 'ChordTrack');
+  const chords = readChordTrack(song, t);
   const mixer = readMixer(zip.xml('Devices/audiomixer.xml'), zip);
   const byChannel = new Map(mixer.map((c) => [c.id, c]));
 
-  return {
+  const out = {
     file: path,
     title: meta['Document:Title'] || basename(path, '.song'),
     artist: meta['Media:Artist'] || null,
     generator: meta['Document:Generator'] || null,
-    modified: statSync(path).mtime.toISOString(),
+    modified: buffer ? null : statSync(path).mtime.toISOString(),
     sampleRate: num(meta['Media:SampleRate'], null),
     bitDepth: num(meta['Media:BitDepth'], null),
     lengthSeconds: num(meta['Media:Length'], t.lengthSeconds),
     tempo: t.tempo,
     timeSignatures: t.timeSignatures,
     key: meta['Media:KeySignature'] && meta['Media:KeySignature'] !== '-' ? meta['Media:KeySignature'] : null,
+    keySignatures: readKeySignatures(song).map((k) => ({ ...k, bar: t.at(k.atBeat).bar })),
+    chords: chords ? chords.events : null,
     transport: transport
       ? {
           position: t.atSeconds(num(transport.attrs.position)),
@@ -382,7 +429,7 @@ export function readSong(path) {
     markers: (markerTrack?.events || []).map((e) => ({ name: e.name, ...e.start })),
     sections: (arranger?.events || []).map((e) => ({ name: e.name, start: e.start, lengthBeats: e.lengthBeats })),
     tracks: tracks
-      .filter((tr) => tr !== markerTrack && tr !== arranger)
+      .filter((tr) => tr !== markerTrack && tr !== arranger && tr !== chordTrack)
       .map((tr) => {
         const ch = byChannel.get(tr.channelId);
         return ch ? { ...tr, mixer: { volumeDb: ch.volumeDb, pan: ch.pan, mute: ch.mute, solo: ch.solo, output: ch.output, automation: ch.automation, inserts: ch.inserts } } : tr;
@@ -396,6 +443,16 @@ export function readSong(path) {
       .filter((n) => (n.attrs.text || '').trim())
       .map((n) => ({ channel: n.attrs.title || '', text: n.attrs.text })),
   };
+  // The timeline, for callers that place things in this song (not part of the JSON).
+  Object.defineProperty(out, '_t', { value: t, enumerable: false });
+  return out;
+}
+
+// "Am @ 1, F @ 3, C @ 5.3 …" — the first 64 chords, then a count.
+function summarizeChords(chords) {
+  const at = (c) => (c.start.beat === 1 ? `${c.start.bar}` : `${c.start.bar}.${c.start.beat}`);
+  const shown = chords.slice(0, 64).map((c) => `${c.chord} @ ${at(c)}`).join(', ');
+  return chords.length > 64 ? `${shown} … (${chords.length} chords; detail=full or song_chords for all)` : shown;
 }
 
 // Compact view for an LLM: one line per track, no per-event arrays.
@@ -408,6 +465,8 @@ export function summarizeSong(s) {
     tempo: s.tempo.map((x) => x.bpm),
     timeSignatures: s.timeSignatures.map((x) => x.signature),
     key: s.key,
+    keySignatures: s.keySignatures.some((k) => k.key) ? s.keySignatures.filter((k) => k.key).map((k) => (k.atBeat ? `${k.key} @ bar ${k.bar}` : k.key)) : undefined,
+    chords: s.chords?.length ? summarizeChords(s.chords) : undefined,
     lengthSeconds: s.lengthSeconds,
     markers: s.markers.map((m) => `${m.name} @ bar ${m.bar}`),
     sections: s.sections.map((x) => `${x.name} @ bar ${x.start.bar}`),

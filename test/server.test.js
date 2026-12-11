@@ -59,7 +59,7 @@ test('exposes the song and live tools', async () => {
     'live_redo', 'live_reload_song', 'live_rename_marker', 'live_run_macro', 'live_save', 'live_select_events', 'live_select_track', 'live_sends', 'live_set_automation',
     'live_set_channel', 'live_set_instrument_param', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_takes', 'live_tempo', 'live_time_signature', 'live_track_edit', 'live_track_state',
     'live_tracks', 'live_transport', 'live_undo', 'live_write_automation',
-    'song_diff', 'song_history', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_read',
+    'song_chord_edit', 'song_chords', 'song_diff', 'song_history', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_read',
   ]);
 });
 
@@ -79,6 +79,16 @@ test('song_read summary by exact title', async () => {
   assert.deepEqual(data.tempo, [120, 60]);
   assert.equal(data.tracks[0].name, 'Vox');
   assert.equal(data.otherMatches, undefined);
+});
+
+test('song_chords and song_chord_edit on a song with no chord track', async () => {
+  const { data } = await call('song_chords', { song: 'Demo Tune', analyze: true });
+  assert.equal(data.chordTrack, null);
+  assert.match(data.note, /no chord track/);
+  assert.match(data.analysis.note, /no instrument notes/);
+  const edit = await call('song_chord_edit', { song: 'Demo Tune', chords: [{ chord: 'Am', at: '1' }] });
+  assert.ok(edit.isError);
+  assert.match(edit.text, /Open Chord Track/);
 });
 
 test('song_read: partial title picks the newest and names the others', async () => {
