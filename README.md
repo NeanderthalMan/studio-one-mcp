@@ -26,7 +26,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `song_load_sounds` | Load sounds into a closed song's instrument tracks: see [Loading sounds](#loading-sounds). |
 | `song_mixer` | A saved song's mixer: every channel, where its output goes, and its sends with levels in dB. |
 | `song_mix_edit` | Route channels and add sends to existing buses or FX channels in a closed song: see [Editing the song file](#editing-the-song-file). |
-| `live_status` | Whether the bridge is reachable. If not, it says why. |
+| `live_status` | Whether the bridge is reachable. Needs a song open. If not, it says why. |
 | `live_song` | The open song as it is right now, unsaved changes included: title, file path, transport (playing, recording, loop, position, tempo, loop range, precount, preroll), track count, selected tracks. |
 | `live_tracks` | Tracks with media type, colour, mixer channel, number of takes, selection, and events (name, start, end, length in seconds, muted). |
 | `live_select_track` | Select a track by name, so that selection-based commands act on it. |
@@ -129,6 +129,8 @@ To update: `npx -y studio-one-mcp@latest setup`. It reinstalls the device and th
 | `STUDIO_ONE_MCP_HOME` | `~/Library/Application Support/studio-one-mcp` (the mailbox lives here) |
 
 ## How the live bridge works
+
+**The bridge only answers while a song is open in Studio One.** On the Start page, or after the last song is closed, every `live_*` call times out and `doctor` reports "Bridge answers" as failed. Open any song first, before you suspect MIDI setup or a restart.
 
 Studio One runs control-surface scripts in an embedded SpiderMonkey engine. Scripts can read and write files but cannot open sockets, so the bridge is a folder. Studio One 5 also gives scripts no usable timer, so the bridge is event-driven. After writing a request, the server presses MIDI note 119 on a virtual MIDI bus (the macOS IAC Driver). The device's surface file maps that note, as a trigger control, to a toggle on a component parameter, and the component answers on each change.
 

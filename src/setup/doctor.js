@@ -90,7 +90,7 @@ export async function runChecks({ profile, live = true } = {}) {
         }
       } catch (e) {
         add('Bridge answers', FAIL, e.message,
-          `Check the MCP Bridge device's Receive From is "${port || 'the virtual MIDI port'}", then restart Studio One. A Scripting Error dialog left open can also block it.`);
+          `Open a song in Studio One first: the bridge only answers while a song is open (not on the Start page). If one is open, check the MCP Bridge device's Receive From is "${port || 'the virtual MIDI port'}", then restart Studio One. A Scripting Error dialog left open can also block it.`);
       }
     }
   }
