@@ -18,6 +18,7 @@ import { pluginParamNames } from './plugins.js';
 import { instrumentParams, setInstrumentParam } from './instrumentparams.js';
 import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets, loadSounds } from './instruments.js';
 import { songMixer, mixEdit, fileMixEdit } from './mixfile.js';
+import { songIo, ioEdit, fileIoEdit } from './audioio.js';
 import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
 import { tempo } from './tempo.js';
@@ -564,6 +565,72 @@ server.tool(
         }
       : null;
     return liveEditSong(call, edit);
+  }),
+);
+
+// ---- Song Setup audio I/O (so-2cc8q) ----------------------------------------------
+// Studio One's scripts cannot reach the Audio I/O Setup, so both tools work on the
+// saved song: Devices/audioiomanager.xml.
+
+const IO_SONG = z.string().optional().describe('Song title or .song path. Default: the song open in Studio One');
+const IO_DEVICE = z.string().optional().describe('Audio device by name (or part of one) or id; default the one the song was last saved with. live_io also takes "all"');
+const PORTS = z.array(z.number().int().min(1)).describe('Device port numbers from 1, as Studio One shows them: one for a mono input, two (L, R) for stereo; [] unmaps it');
+
+async function openSongPath() {
+  const song = await call('song');
+  if (!song.fileUrl) throw new Error('The open song has never been saved; save it once (File/Save As) so it has a file');
+  return fileURLToPath(song.fileUrl);
+}
+
+// The path of `song` and whether it is the song open in Studio One (a bridge that does not answer means no).
+async function ioTarget(song) {
+  if (!song) return { path: await openSongPath(), open: true };
+  const path = resolveSong(song).path;
+  try {
+    const now = await call('song', {}, { timeoutMs: 2500 });
+    if (now?.fileUrl && fileURLToPath(now.fileUrl) === path) return { path, open: true };
+  } catch {
+    // Studio One is not running, or no song is open
+  }
+  return { path, open: false };
+}
+
+server.tool(
+  'live_io',
+  "A song's Audio I/O Setup (Song Setup > Audio I/O Setup): each song input and output (label, mono or stereo, main out marked) with the device ports it uses, numbered from 1, and the device's input and output counts. A song keeps one assignment per audio device it has been used with; the default is the one it was last saved with, and otherDevices names the rest. Warnings flag inputs with no port, a main out with no port, and ports past the device's count (Studio One counts the RECORDING device's inputs: if that is not the device playback uses, Song Setup shows only its inputs). Read from the saved song file, since Studio One's scripts cannot reach this: for the open song it is the last save (`unsaved` says when there are unsaved changes).",
+  { song: IO_SONG, device: IO_DEVICE },
+  guard(async ({ song, device }) => {
+    if (song) {
+      const { path, otherMatches } = resolveSong(song);
+      return { song: path, ...songIo(readFileSync(path), { device }), ...(otherMatches.length ? { otherMatches } : {}) };
+    }
+    const path = await openSongPath();
+    const canSave = await call('command', { category: 'File', name: 'Save', checkOnly: true }).catch(() => null);
+    return { song: path, ...(canSave?.enabled ? { unsaved: 'the open song has unsaved changes; this is its last save' } : {}), ...songIo(readFileSync(path), { device }) };
+  }),
+);
+
+server.tool(
+  'live_set_io',
+  'Map a song\'s inputs and outputs to audio device ports (Song Setup > Audio I/O Setup) on one device (default: the one the song was last saved with). Applied in this order: copy_from copies every mapping from another device the song has been used with (e.g. the interface it used before an aggregate device); inputs_in_order maps the song\'s inputs, in Song Setup order, to consecutive device inputs from first_port (Channel 1..N to inputs 1..N; a stereo input takes two); inputs and outputs set single ones by label ("main" is the main out; a number is the Nth song input); main_out sets the main out\'s L/R pair. ' +
+    'For the song open in Studio One this stops the transport, saves, closes the song, writes Devices/audioiomanager.xml and reopens it (about 10-30 s; undo history is lost; the old file is kept as "<song> before-io.song.bak"); a song that is not open is edited on disk. The request is checked before the song is closed. Returns the changes and the device\'s I/O afterwards, as live_io shows it. Ports past the device\'s reported count are written, with a warning.',
+  {
+    song: IO_SONG,
+    device: IO_DEVICE,
+    copy_from: z.string().optional().describe('Another device in this song, by name (or part of one) or id, to copy every mapping from'),
+    inputs_in_order: z
+      .union([z.literal(true), z.object({ first_port: z.number().int().min(1).optional(), count: z.number().int().min(1).optional() })])
+      .optional()
+      .describe('Map song inputs in order to consecutive device inputs: true, or { first_port (default 1), count (default all) }'),
+    inputs: z.array(z.object({ input: z.string().describe('Song input label, e.g. "Channel 3"'), ports: PORTS })).optional(),
+    outputs: z.array(z.object({ output: z.string().describe('Song output label; "main" is the main out'), ports: PORTS })).optional(),
+    main_out: z.array(z.number().int().min(1)).length(2).optional().describe('Device output pair for the main out, e.g. [1, 2]'),
+  },
+  guard(async ({ song, ...edits }) => {
+    const target = await ioTarget(song);
+    if (!target.open) return fileIoEdit(target.path, edits);
+    ioEdit(readFileSync(target.path), edits); // refuse a bad request before anything is saved or closed
+    return liveEditSong(call, (buf) => ioEdit(buf, edits), { backupAs: 'io' });
   }),
 );
 
