@@ -206,7 +206,11 @@ export function fakePlugin(spec) {
 // Each channel may have inserts [{ name, bypassed }] and sends [{ to, level, muted }],
 // exposed like the surface file's sub-banks: el.find('inserts'|'sends').getElement(i).
 // Insert bypass lives on the channel as "Inserts/[i]/@bypass" (and "Inserts/bypassAll").
-export function fakeMixer(channels) {
+// instrument: the surface's music-track mapping (FocusInstrument strip) for the
+// selected track: { name, focusLabel, params (fakePlugin spec, on the strip's
+// component's "Device"), titles, strip: { name: value } (answered only by the
+// strip's getParamValue), connected }. Omitted: a surface without that mapping.
+export function fakeMixer(channels, { instrument } = {}) {
   const bankOf = (items, paramsOf) => {
     const els = items.map((it) => {
       const p = paramsOf(it);
@@ -248,8 +252,28 @@ export function fakeMixer(channels) {
     };
   });
   const bank = { getElement: (i) => elements[i] || null };
-  const model = { root: { find: (n) => (n === 'mixer' ? { find: (m) => (m === 'channels' ? bank : null) } : null) } };
-  return { elements, model };
+  const musicTrack = instrument ? fakeMusicTrack(instrument) : null;
+  const roots = { mixer: { find: (m) => (m === 'channels' ? bank : null) }, musicTrack: musicTrack && musicTrack.mapping };
+  const model = { root: { find: (n) => roots[n] || null } };
+  return { elements, model, musicTrack };
+}
+
+function fakeMusicTrack(spec) {
+  const device = spec.params ? fakePlugin(spec.params) : null;
+  const strip = { ...(spec.strip || {}) };
+  const titles = spec.titles || [];
+  const inst = {
+    isConnected: () => spec.connected !== false,
+    component: device ? { find: (n) => (n === 'Device' ? device : null) } : {},
+    getParamCount: () => titles.length,
+    getParamTitle: (i) => titles[i],
+    getParamValue: (id) => (id === '@owner/deviceName' ? spec.name : strip[id]),
+    setParamValue: (id, v) => ((strip[id] = v), true),
+  };
+  const channel = { isConnected: () => true, getParamValue: (id) => (id === 'label' ? spec.focusLabel : undefined) };
+  const bankOf = (el) => ({ getElement: (i) => (i === 0 ? el : null) });
+  const banks = { focusInstrument: bankOf(inst), focusChannel: bankOf(channel) };
+  return { mapping: { find: (n) => banks[n] || null }, device, strip, inst };
 }
 
 const ParamID = {
