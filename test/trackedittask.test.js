@@ -10,9 +10,17 @@ const pkg = (f) => readFileSync(fileURLToPath(new URL(`../device/EditTasks/packa
 const source = pkg('McpTrackEdit.js');
 const MAILBOX = 'file:///mb/';
 
-function load() {
+// plugins: [{ name, id }] for the plug-in picker (Host:PlugInMenuParam), effects only.
+function load({ plugins = [] } = {}) {
   const files = new Map();
+  const menu = {
+    min: 0, max: -1, value: 0, string: '', list: [],
+    setCategory(cat) { this.list = cat === 'AudioEffect' ? plugins : []; this.max = this.list.length - 1; },
+    setValue(i) { this.value = i; this.string = this.list[i]?.name ?? ''; },
+    getSelectedClass() { return this.list[this.value]?.id ?? null; },
+  };
   const Host = {
+    Classes: { createInstance: (n) => (n === 'Host:PlugInMenuParam' ? menu : null) },
     Url: (u) => ({ url: u }),
     IO: {
       File: (u) => ({ exists: () => files.has(u.url) }),
@@ -292,4 +300,59 @@ test('addNotes goes into the part asked for, by number or name; bad notes are re
   assert.deepEqual(s.keys.events[1].notes.map((n) => [n.pitch, n.beat]), [[60, 1]]);
   assert.match(results[3].error, /part 3 does not exist \(there are 2\)/);
   assert.match(results[4].error, /notes: one or more/);
+});
+
+// ---- plug-ins and FX sends on instrument channels ------------------------------------
+//
+// getChannelList(1) lists an instrument track's note channel and its instrument's
+// audio channel under the same (linked) label; only the audio channel has
+// Inserts and Sends folders.
+function mixerSong() {
+  const inserted = [];
+  const folders = (label) => ({ Inserts: { kind: 'Inserts', of: label }, Sends: { kind: 'Sends', of: label } });
+  const audio = (label) => { const f = folders(label); return { label, kind: 'audio', find: (n) => f[n] || null }; };
+  const note = (label) => ({ label, kind: 'note', find: () => null });
+  const channels = [note('Horns'), audio('Horns'), audio('Vox'), audio('Gtr'), audio('Gtr'), note('Keys')];
+  const dev = { insertDevice: (folder, cls) => (inserted.push([folder.kind, folder.of, cls]), {}) };
+  const context = {
+    functions: {
+      root: {
+        environment: { find: (n) => (n === 'MixerConsole' ? { getChannelList: () => ({ numChannels: channels.length, getChannel: (i) => channels[i] }) } : null) },
+        createFunctions: (n) => (n === 'DeviceEditFunctions' ? dev : null),
+      },
+    },
+  };
+  return { context, inserted };
+}
+
+function runMixer(ops) {
+  const t = load({ plugins: [{ name: 'Pro EQ', id: 'cls-eq' }, { name: 'Room Reverb', id: 'cls-verb' }] });
+  const s = mixerSong();
+  t.request(ops);
+  t.task.performEdit(s.context);
+  return { results: t.result().results, s };
+}
+
+test('addPlugin and addFxSend on an instrument channel go to its audio channel, not the note channel', () => {
+  const { results, s } = runMixer([
+    { op: 'addPlugin', channel: 'Horns', plugin: 'Pro EQ' },
+    { op: 'addFxSend', channel: 'Horns', plugin: 'Room Reverb' },
+    { op: 'addPlugin', channel: 'Vox', plugin: 'pro eq' },
+  ]);
+  assert.deepEqual(results.map((r) => r.error), [undefined, undefined, undefined]);
+  assert.deepEqual(results[0], { op: 'addPlugin', channel: 'Horns', added: 'Pro EQ' });
+  assert.deepEqual(results[1], { op: 'addFxSend', channel: 'Horns', added: 'Room Reverb' });
+  assert.deepEqual(s.inserted, [['Inserts', 'Horns', 'cls-eq'], ['Sends', 'Horns', 'cls-verb'], ['Inserts', 'Vox', 'cls-eq']]);
+});
+
+test('addPlugin: two audio channels with one label are still ambiguous; a lone note channel has no inserts', () => {
+  const { results, s } = runMixer([
+    { op: 'addPlugin', channel: 'Gtr', plugin: 'Pro EQ' },
+    { op: 'addFxSend', channel: 'Keys', plugin: 'Room Reverb' },
+    { op: 'addPlugin', channel: 'Bass', plugin: 'Pro EQ' },
+  ]);
+  assert.match(results[0].error, /channel name is ambiguous: Gtr/);
+  assert.match(results[1].error, /Keys has no sends to add to/);
+  assert.match(results[2].error, /no channel named Bass/);
+  assert.deepEqual(s.inserted, []);
 });
