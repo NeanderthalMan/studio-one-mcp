@@ -99,10 +99,37 @@ const COMMANDS = {
 };
 const AT_CURSOR = new Set(['split', 'trimStart', 'trimEnd']);
 
+// gain: event gain through the MCP Track Edit task's gainEvents, on the filtered
+// events or all of them. No selection or playhead is touched. db sets each event's
+// gain; add_db adds to it. One undo step.
+async function gainEvents(call, a) {
+  const { track } = a;
+  if ((a.db === undefined) === (a.add_db === undefined)) throw new Error('gain needs one of db (set each event to it) or add_db (add to each)');
+  const op = { op: 'gainEvents', track };
+  if (a.db !== undefined) op.gainDb = a.db;
+  else op.addGainDb = a.add_db;
+  if (a.events !== undefined) op.events = Array.isArray(a.events) ? a.events : [a.events];
+  const from = await toSeconds(call, a.from);
+  const to = await toSeconds(call, a.to);
+  if (from !== undefined) op.from = from;
+  if (to !== undefined) op.to = to;
+  let r;
+  try {
+    r = await trackTask(call, op);
+  } catch (e) {
+    if (/unknown op gainEvents/.test(String(e.message))) throw new Error('the installed MCP Track Edit task predates gain on many events: run npm run install-device and restart Studio One');
+    throw e;
+  }
+  const out = { track, action: 'gain', changed: r.changed, events: await list(call, track), note: 'One live_undo reverts the gain on all of them.' };
+  if (r.skipped?.length) out.skipped = { events: r.skipped, why: 'not audio events (no event gain)' };
+  return out;
+}
+
 export async function editEvents(call, a) {
   const { track, action } = a;
+  if (action === 'gain') return gainEvents(call, a);
   const filtered = a.events !== undefined || a.from !== undefined || a.to !== undefined;
-  if (action !== 'move' && !COMMANDS[action]) throw new Error(`action must be one of move, ${Object.keys(COMMANDS).join(', ')}`);
+  if (action !== 'move' && !COMMANDS[action]) throw new Error(`action must be one of move, gain, ${Object.keys(COMMANDS).join(', ')}`);
   if ((AT_CURSOR.has(action) || action === 'move') && a.at === undefined) throw new Error(`${action} needs at (seconds or bars)`);
   if (!filtered) {
     if (action === 'move') throw new Error('move needs events (or from/to) naming the one event to move');
