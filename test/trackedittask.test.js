@@ -188,6 +188,58 @@ test('editEvent: an unknown event number or track is an error and nothing change
   assert.deepEqual(s.log, []);
 });
 
+// Two overlapping takes and a later clip on Gtr, with a recording select function.
+function takesSong() {
+  const s = song();
+  const t = (x) => ({ seconds: x, musical: x * 2, as: (f) => (f === 2 ? x * 2 : x) });
+  const ev = (name, a, b) => ({ name, startTime: t(a), endTime: t(b), start: a * 2, length: (b - a) * 2, offset: 0, timeFormat: 2 });
+  const gtr = s.tracks.find((x) => x.name === 'Gtr');
+  gtr.events.push(ev('A Minor 14:25:43', 3, 9), ev('Outro', 20, 24));
+  const selection = [];
+  s.context.editor.createSelectFunctions = () => ({ selectExclusive: true, select(e) { if (this.selectExclusive) selection.length = 0; selection.push(e.name); } });
+  return { ...s, selection };
+}
+
+function runOn(s, ops) {
+  const t = load();
+  t.request(ops);
+  t.task.performEdit(s.context);
+  return t.result().results;
+}
+
+test('selectEvents selects exactly the events picked by number, name or start range', () => {
+  const s = takesSong();
+  const [byNumber, byName, byRange, both] = runOn(s, [
+    { op: 'selectEvents', track: 'Gtr', events: [1] },
+    { op: 'selectEvents', track: 'Gtr', events: ['A Minor 14:25:43', 'Outro'] },
+    { op: 'selectEvents', track: 'Gtr', from: 2.5, to: 20 },
+    { op: 'selectEvents', track: 'Gtr', events: [1, 2], from: 3 },
+  ]);
+  assert.deepEqual(byNumber.selected.map((e) => [e.number, e.name]), [[1, 'Gtr']]);
+  assert.deepEqual(byName.selected.map((e) => e.number), [2, 3]);
+  assert.deepEqual(byRange.selected.map((e) => e.number), [2]);
+  assert.deepEqual(both.selected.map((e) => e.number), [2]);
+  assert.deepEqual(s.selection, ['A Minor 14:25:43']);
+});
+
+test('selectEvents: a repeated name, a missing event, an empty match or no filter is an error and selects nothing', () => {
+  const s = takesSong();
+  s.tracks.find((x) => x.name === 'Gtr').events[2].name = 'Gtr';
+  const r = runOn(s, [
+    { op: 'selectEvents', track: 'Gtr', events: ['Gtr'] },
+    { op: 'selectEvents', track: 'Gtr', events: [4] },
+    { op: 'selectEvents', track: 'Gtr', from: 30 },
+    { op: 'selectEvents', track: 'Gtr' },
+    { op: 'selectEvents', track: 'Gtr', from: 5, to: 5 },
+  ]);
+  assert.match(r[0].error, /matches events 1, 3; give the number/);
+  assert.match(r[1].error, /event 4 does not exist \(there are 3\)/);
+  assert.match(r[2].error, /no event on the track matches/);
+  assert.match(r[3].error, /a filter is required/);
+  assert.match(r[4].error, /to must be after from/);
+  assert.deepEqual(s.selection, []);
+});
+
 test('sections: add with a name, rename/resize/move by name or number, remove', () => {
   const { results, s } = run([
     { op: 'addSection', start: 16, end: 24, name: 'Bridge' },

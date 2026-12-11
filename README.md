@@ -38,7 +38,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_set_loop` | Set the loop range in seconds or bars (e.g. `"9.1.1.0"` to `"17.1.1.0"`), and turn looping on or off. |
 | `live_takes` | A track's takes: list them (with names from the last save), switch to the next or previous take or to take N, add an empty take or duplicate the active one, unpack them to separate tracks, or recall a retrospective recording. |
 | `live_track_state` | Arm, monitor, mute, solo, hide or duplicate a track by name, or show all tracks. |
-| `live_edit_events` | Clip edits on one track: mute or unmute, quantize, transpose, split or trim at a time, merge, delete. |
+| `live_edit_events` | Clip edits on one track: mute or unmute, quantize, transpose, split or trim at a time, merge, delete, or move one event. All events on the track, or only some: by number or name (as `live_events` lists them; a name must be unique on the track) and/or those starting in a time range. Filtered edits need the device reinstalled (`npm run install-device`) and Studio One restarted. |
 | `live_events` | One event on a track, by number (in time order) or name: list them (with gain and fades for audio), **edit** it (move to a position, move to another track, set or add gain in dB, fade in and out) as one undo step, **duplicate** it N times, or **copy** it to a position on any track (through the clipboard). |
 | `live_add_track` | Add an audio (mono or stereo), instrument, folder or automation track. |
 | `live_meters` | Peak dB for every channel. With `duration_ms`, it samples during playback and reports the highest peak and any clipping. |

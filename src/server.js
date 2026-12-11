@@ -23,7 +23,7 @@ import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
 import { tempo } from './tempo.js';
 import { trackEdit, addBus, trackTask, addInstrumentTrack, addPlugin, addFxSend, createPart, addNotes } from './tracks.js';
-import { liveEvents } from './events.js';
+import { liveEvents, editEvents } from './events.js';
 import { timeSignature } from './signatures.js';
 import { writeAutomation } from './automation.js';
 import { toSeconds } from './time.js';
@@ -443,13 +443,16 @@ server.tool(
 
 server.tool(
   'live_edit_events',
-  'Edit all events on one track in the running Studio One: mute, unmute, toggleMute, quantize, transposeUp/Down (instrument parts), split / trimStart / trimEnd at a time (seconds or bars), merge, delete. Returns the track\'s events afterwards. Use live_undo to revert.',
+  'Edit events (audio clips or instrument parts) on one track in the running Studio One: mute, unmute, toggleMute, quantize, transposeUp/Down (instrument parts), split / trimStart / trimEnd at a time (seconds or bars), merge, delete, or move one event so it starts at a time. Without a filter it acts on ALL events on the track. To act on some of them, pass events (numbers in time order or names, as live_events lists them; a name must match exactly one event) and/or from / to (events that START in [from, to)); both together must both match. Returns the events it selected, the track\'s events afterwards, and a warning if the result does not look like the edit asked for. Use live_undo to revert.',
   {
     track: z.string(),
-    action: z.enum(['mute', 'unmute', 'toggleMute', 'quantize', 'transposeUp', 'transposeDown', 'split', 'trimStart', 'trimEnd', 'merge', 'delete']),
-    at: TIME.optional().describe('Required for split, trimStart, trimEnd'),
+    action: z.enum(['mute', 'unmute', 'toggleMute', 'quantize', 'transposeUp', 'transposeDown', 'split', 'trimStart', 'trimEnd', 'merge', 'delete', 'move']),
+    at: TIME.optional().describe('Required for split, trimStart, trimEnd (the cut point) and move (the new start)'),
+    events: z.union([z.number().int(), z.string(), z.array(z.union([z.number().int(), z.string()]))]).optional().describe('Only these events: number(s) from live_events, or name(s)'),
+    from: TIME.optional().describe('Only events starting at or after this position'),
+    to: TIME.optional().describe('Only events starting before this position'),
   },
-  guard((a) => call('editEvents', a)),
+  guard((a) => editEvents(call, a)),
 );
 
 server.tool(
