@@ -137,20 +137,30 @@ function mtoPluginClass(name, category) {
 	return { cls: menu.getSelectedClass(), name: String(menu.string) };
 }
 
-function mtoChannel(context, label) {
+// A mixer channel by label. getChannelList(1) lists an instrument track's note
+// channel and its instrument's audio channel under one label (the two labels are
+// linked, so renaming cannot separate them). With folderName ("Inserts" or
+// "Sends"), a label shared by several channels resolves to the one channel that
+// has that folder: the instrument's audio channel.
+function mtoChannel(context, label, folderName) {
 	var root = context.functions ? context.functions.root : null;
 	var env = root ? root.environment : null;
 	var con = mtoFn(env, "find") ? env.find("MixerConsole") : null;
 	if (!mtoFn(con, "getChannelList")) return { error: "the mixer console is not available" };
 	var list = con.getChannelList(1);
 	if (!list || !mtoFn(list, "getChannel")) return { error: "the mixer console is not available" };
-	var hit = null, n = 0;
+	var hits = [];
 	for (var i = 0; i < list.numChannels; i++) {
 		var c = list.getChannel(i);
-		if (c && c.label === label) { hit = c; n++; }
+		if (c && c.label === label) hits.push(c);
 	}
-	if (n !== 1) return { error: n ? "channel name is ambiguous: " + label : "no channel named " + label };
-	return { channel: hit };
+	if (hits.length > 1 && folderName) {
+		var withFolder = [];
+		for (var k = 0; k < hits.length; k++) if (mtoFn(hits[k], "find") && hits[k].find(folderName)) withFolder.push(hits[k]);
+		if (withFolder.length === 1) return { channel: withFolder[0] };
+	}
+	if (hits.length !== 1) return { error: hits.length ? "channel name is ambiguous: " + label : "no channel named " + label };
+	return { channel: hits[0] };
 }
 
 function mtoDeviceFunctions(context) {
@@ -163,7 +173,7 @@ function mtoDeviceFunctions(context) {
 function mtoInsertInto(context, op, folderName) {
 	var p = mtoPluginClass(op.plugin, "AudioEffect");
 	if (p.error) return p;
-	var c = mtoChannel(context, op.channel);
+	var c = mtoChannel(context, op.channel, folderName);
 	if (c.error) return c;
 	var folder = mtoFn(c.channel, "find") ? c.channel.find(folderName) : null;
 	if (!folder) return { error: op.channel + " has no " + folderName.toLowerCase() + " to add to" };
