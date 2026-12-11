@@ -72,3 +72,32 @@ test('remove selects the track, removes it and keeps the rest of the selection',
   assert.ok(!b.tracks.some((t) => t.name === 'Vox'));
   assert.deepEqual(b.selected(), ['Gtr']);
 });
+
+// The 2026-12-05 fix: Keys played the Bass's Mai Tai; point it at Mai Tai 2.
+test('instrument: connects through the track edit task and reads the track back; refusals are errors', async () => {
+  const b = bridge();
+  const inst = (name, number, channel) => ({ name, number, preset: 'default', presetEdited: false, channel, input: 'Synth Input' });
+  b.tracks.push({ name: 'Keys', channel: 'Keys', instrument: inst('Mai Tai', 2, 'Bass') });
+  const rack = { 'Mai Tai': inst('Mai Tai', 2, 'Bass'), 'Mai Tai 2': inst('Mai Tai 2', 3, 'Keys') };
+  let connects = true;
+  const ops = [];
+  const call = async (op, a) => {
+    if (op !== 'trackTask') return b.call(op, a);
+    ops.push(a.ops[0]);
+    const { track, instrument } = a.ops[0];
+    if (!rack[instrument]) return { results: [{ op: 'setInstrument', error: `no instrument named ${instrument}` }] };
+    if (connects) b.tracks.find((t) => t.name === track).instrument = rack[instrument];
+    return { results: [{ op: 'setInstrument', track, instrument, number: rack[instrument].number, connected: connects }] };
+  };
+  const r = await trackEdit(call, { track: 'Keys', action: 'instrument', instrument: 'Mai Tai 2' });
+  assert.deepEqual(ops, [{ op: 'setInstrument', track: 'Keys', instrument: 'Mai Tai 2' }]);
+  assert.deepEqual([r.before.name, r.before.channel, r.after.name, r.after.channel], ['Mai Tai', 'Bass', 'Mai Tai 2', 'Keys']);
+  assert.match(r.note, /"Mai Tai"/);
+  await trackEdit(call, { track: 'Keys', action: 'instrument', instrument: 3, port: 1 }).catch(() => {});
+  assert.deepEqual(ops[1], { op: 'setInstrument', track: 'Keys', instrument: '3', port: 1 });
+  await assert.rejects(trackEdit(call, { track: 'Keys', action: 'instrument', instrument: 'Juno' }), /no instrument named Juno/);
+  await assert.rejects(trackEdit(call, { track: 'Keys', action: 'instrument' }), /needs instrument/);
+  await assert.rejects(trackEdit(call, { track: 'Vox', action: 'instrument', instrument: 'Mai Tai' }), /Vox is not an instrument track/);
+  connects = false;
+  await assert.rejects(trackEdit(call, { track: 'Keys', action: 'instrument', instrument: 'Mai Tai' }), /did not connect Keys to Mai Tai: it plays Mai Tai 2/);
+});
