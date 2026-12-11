@@ -209,7 +209,7 @@ server.tool(
 
 server.tool(
   'live_tracks',
-  'Tracks of the song open in Studio One right now, with media type, colour, mixer channel, number of takes, selection, and (by default) their events: name, start/end/length in seconds, muted.',
+  'Tracks of the song open in Studio One right now, with media type, colour, mixer channel, number of takes, selection, and (by default) their events: name, start/end/length in seconds, muted. Each instrument track also has instrument: the instance it plays (name like "Mai Tai 2", rack number, preset, presetEdited), the label of that instrument\'s audio channel (where the track sounds), and sharedWith when other tracks play the same instance; null when it is connected to none. A track whose instrument channel is not its own was wired to another track\'s instrument: live_track_edit action instrument repoints it.',
   {
     name: z.string().optional().describe('Only tracks whose name contains this'),
     events: z.boolean().optional().describe('Include events (default true)'),
@@ -887,10 +887,10 @@ server.tool(
 
 server.tool(
   'live_track_edit',
-  'Edit a track by exact name in the running Studio One: rename (and its mixer channel), color ("#rrggbb"), remove, move (reorder: put it just before or after another track; both at the top level, not inside a folder), route (send its channel\'s output to a bus or output, by channel name), folder (move it into a folder track, creating it with create: true; the folder is expanded so the track stays visible to these tools), or renameEvents (name every event on it, numbered in time order if asked). Rename and colour are not on the undo stack; route is set back by routing to the "before" channel the result gives; remove, move, folder and renameEvents undo with live_undo. The track selection is kept. Move, route, folder and renameEvents run through the MCP Track Edit task installed with the device.',
+  'Edit a track by exact name in the running Studio One: rename (and its mixer channel), color ("#rrggbb"), remove, move (reorder: put it just before or after another track; both at the top level, not inside a folder), route (send its channel\'s output to a bus or output, by channel name), folder (move it into a folder track, creating it with create: true; the folder is expanded so the track stays visible to these tools), renameEvents (name every event on it, numbered in time order if asked), or instrument (make an instrument track play another instrument already in the song: by rack number, instance name like "Mai Tai 2", or its audio channel name, as live_tracks shows them; the result has before and after). Rename and colour are not on the undo stack; route is set back by routing to the "before" channel the result gives; remove, move, folder and renameEvents undo with live_undo, and instrument is set back with the "before" instrument. The track selection is kept. Move, route, folder, renameEvents and instrument run through the MCP Track Edit task installed with the device.',
   {
     track: z.string(),
-    action: z.enum(['rename', 'color', 'remove', 'move', 'route', 'folder', 'renameEvents']),
+    action: z.enum(['rename', 'color', 'remove', 'move', 'route', 'folder', 'renameEvents', 'instrument']),
     name: z.string().optional().describe('For rename and renameEvents'),
     color: z.string().optional().describe('For color: "#rrggbb"'),
     to: z.string().optional().describe('For route: destination channel name, e.g. "Bus 1" or "Main"'),
@@ -899,6 +899,8 @@ server.tool(
     numbered: z.boolean().optional().describe('For renameEvents: add (01), (02)… in time order'),
     before: z.string().optional().describe('For move: put the track just before this track'),
     after: z.string().optional().describe('For move: put the track just after this track'),
+    instrument: z.union([z.string(), z.number().int()]).optional().describe('For instrument: the rack number, instance name ("Mai Tai 2") or instrument channel name to play'),
+    port: z.number().int().min(0).optional().describe("For instrument: which of the instrument's inputs (0, the first, by default; a multi-timbral instrument has one per MIDI channel)"),
   },
   guard((a) => trackEdit(call, a)),
 );

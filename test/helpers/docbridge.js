@@ -3,9 +3,10 @@
 import assert from 'node:assert/strict';
 import { fakeHost, fakeDocument, loadCore, MAILBOX } from './s1host.js';
 
-export function setup({ tracks, noSong = false, markers = [0, 300], plugins = [] } = {}) {
+export function setup({ tracks, noSong = false, markers = [0, 300], plugins = [], synths = [] } = {}) {
   const doc = fakeDocument({
     title: 'Live Song',
+    synths,
     tracks: tracks || [
       { name: 'Vox', takes: 2, events: [{ name: 'Vox take', start: 0, end: 14.9 }] },
       { name: 'Bass', color: 0x00ff00 },

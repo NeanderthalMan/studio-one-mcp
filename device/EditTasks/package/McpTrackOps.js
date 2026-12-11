@@ -211,6 +211,73 @@ mtoOps.addInstrumentTrack = function (context, op) {
 	return { track: String(track.name), instrument: p.name, connected: !!connected, channel: track.channel && typeof track.channel.label === "string" ? track.channel.label : null };
 };
 
+// The instrument rack in order: [{ slot, number, name }]. Slots are found by name
+// (Inst01, Inst02…) and their "deviceName" parameter is the instance name
+// ("Mai Tai 2"), unique in a song. The number is the one an instrument track's
+// "outputPort" shows ("Synth Input - 4 - Mai Tai 2"): in the songs checked
+// (5.5.2, 2026-12-11) it was always the slot's position in this order.
+function mtoSynthSlots(synths) {
+	var out = [];
+	if (!mtoFn(synths, "find")) return out;
+	for (var i = 1; i <= 128; i++) {
+		var slot = synths.find("Inst" + (i < 10 ? "0" : "") + i);
+		if (!slot) continue;
+		var p = mtoFn(slot, "findParameter") ? slot.findParameter("deviceName") : null;
+		out.push({ slot: slot, number: out.length + 1, name: p && p.string !== undefined && p.string !== null ? String(p.string) : null, key: "Inst" + (i < 10 ? "0" : "") + i });
+	}
+	return out;
+}
+
+// The slot asked for: its rack number, its instance name, or the label of its
+// audio channel (an AudioSynth channel ChannelNN belongs to slot InstNN; that
+// held for every instrument track in the songs checked).
+function mtoPickSlot(context, slots, which) {
+	var s = String(which), i;
+	if (/^\d+$/.test(s)) {
+		for (i = 0; i < slots.length; i++) if (slots[i].number === Number(s)) return slots[i];
+		return { error: "no instrument number " + s + " (the rack has " + slots.length + ")" };
+	}
+	for (i = 0; i < slots.length; i++) if (slots[i].name === s) return slots[i];
+	var lower = [];
+	for (i = 0; i < slots.length; i++) if (slots[i].name && slots[i].name.toLowerCase() === s.toLowerCase()) lower.push(slots[i]);
+	if (lower.length === 1) return lower[0];
+	var root = context.functions ? context.functions.root : null;
+	var env = root ? root.environment : null;
+	var con = mtoFn(env, "find") ? env.find("MixerConsole") : null;
+	var list = mtoFn(con, "getChannelList") ? con.getChannelList(1) : null;
+	var keys = [];
+	if (list && mtoFn(list, "getChannel")) {
+		for (i = 0; i < list.numChannels; i++) {
+			var c = list.getChannel(i);
+			if (c && c.channelType === "AudioSynth" && c.label === s && typeof c.name === "string" && /^Channel\d+$/.test(c.name)) keys.push("Inst" + c.name.slice(7));
+		}
+	}
+	if (keys.length === 1) for (i = 0; i < slots.length; i++) if (slots[i].key === keys[0]) return slots[i];
+	if (keys.length > 1) return { error: "instrument channel name is ambiguous: " + s };
+	var names = [];
+	for (i = 0; i < slots.length; i++) names.push(slots[i].number + " " + slots[i].name);
+	return { error: "no instrument named " + s + (names.length ? " (the rack: " + names.join(", ") + ")" : " (the rack is empty)") };
+}
+
+// { track, instrument, port }: make an instrument track play another instrument
+// already in the rack (by rack number, instance name or audio channel label), on
+// its instrument input `port` (0, the first, by default).
+mtoOps.setInstrument = function (context, op) {
+	var t = mtoTrack(context, op.track);
+	if (t.error) return t;
+	if (t.track.mediaType !== "Music") return { error: op.track + " is not an instrument track" };
+	if (op.instrument === undefined || op.instrument === null || String(op.instrument) === "") return { error: "instrument: a rack number, instrument name or instrument channel name" };
+	var root = context.functions ? context.functions.root : null;
+	var synths = root && root.environment && mtoFn(root.environment, "find") ? root.environment.find("Synths") : null;
+	var parts = mtoFn(root, "createFunctions") ? root.createFunctions("MusicPartFunctions") : null;
+	if (!synths || !mtoFn(parts, "connectTrackWithInstrument")) return { error: "instruments cannot be connected here" };
+	var slot = mtoPickSlot(context, mtoSynthSlots(synths), op.instrument);
+	if (slot.error) return slot;
+	var port = typeof op.port === "number" && op.port >= 0 ? Math.floor(op.port) : 0;
+	var ok = parts.connectTrackWithInstrument(t.track, slot.slot, port, false);
+	return { track: op.track, instrument: slot.name, number: slot.number, port: port, connected: !!ok };
+};
+
 // ---- track order ------------------------------------------------------------------
 
 // { track, before | after }: both at the song's top level (not inside a folder).

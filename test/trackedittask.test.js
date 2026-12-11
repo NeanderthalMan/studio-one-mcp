@@ -408,3 +408,76 @@ test('addPlugin: two audio channels with one label are still ambiguous; a lone n
   assert.match(results[2].error, /no channel named Bass/);
   assert.deepEqual(s.inserted, []);
 });
+
+// ---- which instrument a track plays ---------------------------------------------------
+//
+// The rack (Environment/Synths) as 5.5.2 shows it: slots found by name Inst01…,
+// a "deviceName" parameter with the instance name; AudioSynth channels ChannelNN
+// in the mixer belong to slot InstNN. MusicPartFunctions.connectTrackWithInstrument
+// (track, slot, portIndex, recordExclusive) is what Add Instrument Track uses.
+function rackSong({ connect = () => 1 } = {}) {
+  const s = song();
+  const music = (name) => { const t = { name, mediaType: 'Music', parentFolderID: '', events: [] }; t.createIterator = () => ({ next: () => null }); return t; };
+  s.tracks.push(music('Bass'), music('Keys'));
+  const slot = (key, name) => ({ key, findParameter: (n) => (n === 'deviceName' ? { string: name } : null) });
+  const slots = { Inst01: slot('Inst01', 'Impact'), Inst02: slot('Inst02', 'Mai Tai'), Inst04: slot('Inst04', 'Mai Tai 2') };
+  const channels = [
+    { label: 'Bass', channelType: 'MusicTrack', name: 'Channel01' },
+    { label: 'Drums', channelType: 'AudioSynth', name: 'Channel01' },
+    { label: 'Bass', channelType: 'AudioSynth', name: 'Channel02' },
+    { label: 'Pad', channelType: 'AudioSynth', name: 'Channel04' },
+    { label: 'Twin', channelType: 'AudioSynth', name: 'Channel01' },
+    { label: 'Twin', channelType: 'AudioSynth', name: 'Channel02' },
+  ];
+  const connected = [];
+  const parts = { connectTrackWithInstrument: (t, sl, port, excl) => (connected.push([t.name, sl.key, port, excl]), connect()) };
+  const env = {
+    find: (n) => (n === 'Synths' ? { numChildren: 6, find: (k) => slots[k] || null }
+      : n === 'MixerConsole' ? { getChannelList: () => ({ numChannels: channels.length, getChannel: (i) => channels[i] }) } : null),
+  };
+  const make = s.context.functions.root.createFunctions;
+  s.context.functions.root.createFunctions = (n) => (n === 'MusicPartFunctions' ? parts : make(n));
+  s.context.functions.root.environment = env;
+  return { ...s, connected };
+}
+
+function runRack(ops, opts) {
+  const t = load();
+  const s = rackSong(opts);
+  t.request(ops);
+  t.task.performEdit(s.context);
+  return { results: t.result().results, s };
+}
+
+test('setInstrument connects a track to a rack instrument by instance name, number or channel label', () => {
+  const { results, s } = runRack([
+    { op: 'setInstrument', track: 'Keys', instrument: 'Mai Tai 2' },
+    { op: 'setInstrument', track: 'Keys', instrument: '2', port: 3 },
+    { op: 'setInstrument', track: 'Bass', instrument: 'Pad' },
+    { op: 'setInstrument', track: 'Keys', instrument: 'mai tai 2' },
+  ]);
+  assert.deepEqual(results.map((r) => r.error), [undefined, undefined, undefined, undefined]);
+  assert.deepEqual(results[0], { op: 'setInstrument', track: 'Keys', instrument: 'Mai Tai 2', number: 3, port: 0, connected: true });
+  assert.deepEqual([results[1].instrument, results[1].number, results[1].port], ['Mai Tai', 2, 3]);
+  assert.deepEqual(s.connected, [['Keys', 'Inst04', 0, false], ['Keys', 'Inst02', 3, false], ['Bass', 'Inst04', 0, false], ['Keys', 'Inst04', 0, false]]);
+});
+
+test('setInstrument refuses audio tracks, unknown or ambiguous instruments, and reports a refused connection', () => {
+  const { results, s } = runRack([
+    { op: 'setInstrument', track: 'Vox', instrument: 'Mai Tai' },
+    { op: 'setInstrument', track: 'Keys', instrument: 'Juno' },
+    { op: 'setInstrument', track: 'Keys', instrument: '7' },
+    { op: 'setInstrument', track: 'Keys', instrument: 'Twin' },
+    { op: 'setInstrument', track: 'Keys' },
+    { op: 'setInstrument', track: 'Nope', instrument: 'Mai Tai' },
+  ]);
+  assert.match(results[0].error, /Vox is not an instrument track/);
+  assert.match(results[1].error, /no instrument named Juno \(the rack: 1 Impact, 2 Mai Tai, 3 Mai Tai 2\)/);
+  assert.match(results[2].error, /no instrument number 7/);
+  assert.match(results[3].error, /instrument channel name is ambiguous: Twin/);
+  assert.match(results[4].error, /instrument: a rack number/);
+  assert.match(results[5].error, /no track named Nope/);
+  assert.deepEqual(s.connected, []);
+  const refused = runRack([{ op: 'setInstrument', track: 'Keys', instrument: 'Mai Tai' }], { connect: () => 0 });
+  assert.equal(refused.results[0].connected, false);
+});
