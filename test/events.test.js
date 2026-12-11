@@ -21,6 +21,7 @@ function bridge({ events = [ev(1, 0), ev(2, 1), ev(3, 20)], executed = true } = 
           return { results: [selected.length ? { selected: selected.map((e) => ({ ...e })) } : { error: 'no event on the track matches the filter' }] };
         }
         if (o.op === 'editEvent') { const e = events[o.event - 1]; const before = { ...e }; e.start = o.to; return { results: [{ before, after: { ...e } }] }; }
+        if (o.op === 'gainEvents') return { results: [{ changed: [{ number: 1, beforeDb: 0, afterDb: o.gainDb ?? o.addGainDb }], skipped: [3] }] };
         throw new Error(`unexpected task op ${o.op}`);
       }
       case 'editorCommand':
@@ -97,4 +98,29 @@ test('checkEdit notices an edit that hit the wrong events', () => {
   assert.match(checkEdit('delete', [before[0]], before, []), /expected 1 event\(s\) deleted/);
   assert.equal(checkEdit('delete', [before[0]], before, [ev(1, 1)]), null);
   assert.equal(checkEdit('quantize', [before[0]], before, before), null);
+});
+
+test('gain goes to the task in one call, with the filter, and touches no selection or playhead', async () => {
+  const b = bridge();
+  const sent = [];
+  const call = (op, args) => { if (op === 'trackTask') sent.push(args.ops[0]); return b.call(op, args); };
+  const r = await editEvents(call, { track: 'Horns', action: 'gain', db: 12, events: 'E1', from: 0 });
+  assert.deepEqual(b.log.map(([op]) => op), ['trackTask', 'trackTask']);
+  assert.deepEqual(sent, [{ op: 'gainEvents', track: 'Horns', gainDb: 12, events: ['E1'], from: 0 }, { op: 'events', track: 'Horns' }]);
+  assert.deepEqual(r.changed, [{ number: 1, beforeDb: 0, afterDb: 12 }]);
+  assert.deepEqual(r.skipped.events, [3]);
+  assert.equal(r.events.length, 3);
+  const all = bridge();
+  const allSent = [];
+  await editEvents((op, args) => { if (op === 'trackTask') allSent.push(args.ops[0]); return all.call(op, args); }, { track: 'Horns', action: 'gain', add_db: 3 });
+  assert.deepEqual(allSent[0], { op: 'gainEvents', track: 'Horns', addGainDb: 3 });
+});
+
+test('gain needs exactly one of db and add_db, and an older task gets a reinstall hint', async () => {
+  const b = bridge();
+  await assert.rejects(editEvents(b.call, { track: 'Horns', action: 'gain' }), /one of db .* or add_db/);
+  await assert.rejects(editEvents(b.call, { track: 'Horns', action: 'gain', db: 1, add_db: 1 }), /one of db .* or add_db/);
+  assert.deepEqual(b.log, []);
+  const call = async () => ({ results: [{ error: 'unknown op gainEvents' }] });
+  await assert.rejects(editEvents(call, { track: 'Horns', action: 'gain', db: 0 }), /npm run install-device/);
 });

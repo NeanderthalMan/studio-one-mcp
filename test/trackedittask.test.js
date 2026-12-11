@@ -240,6 +240,38 @@ test('selectEvents: a repeated name, a missing event, an empty match or no filte
   assert.deepEqual(s.selection, []);
 });
 
+test('gainEvents sets or adds gain on all audio events, or on the filtered ones, skipping parts', () => {
+  const s = takesSong();
+  const gtr = s.tracks.find((x) => x.name === 'Gtr');
+  gtr.events[1].volumeCurve = { level: 10 ** (-6 / 20) };
+  const [all, some] = runOn(s, [
+    { op: 'gainEvents', track: 'Gtr', gainDb: 12 },
+    { op: 'gainEvents', track: 'Gtr', events: ['A Minor 14:25:43'], addGainDb: -3 },
+  ]);
+  assert.deepEqual(all.changed.map((e) => [e.number, e.beforeDb, e.afterDb]), [[1, 0, 12], [2, -6, 12]]);
+  assert.deepEqual(all.skipped, [3]);
+  assert.deepEqual(some.changed.map((e) => [e.number, e.beforeDb, e.afterDb]), [[2, 12, 9]]);
+  assert.deepEqual(some.skipped, []);
+  assert.deepEqual(s.log.filter(([k]) => k === 'gain').map(([, db]) => Math.round(db * 100) / 100), [12, 18, -3]);
+});
+
+test('gainEvents: neither or both of gainDb/addGainDb, only parts, or a bad filter is an error and changes nothing', () => {
+  const s = takesSong();
+  const r = runOn(s, [
+    { op: 'gainEvents', track: 'Gtr' },
+    { op: 'gainEvents', track: 'Gtr', gainDb: 1, addGainDb: 1 },
+    { op: 'gainEvents', track: 'Gtr', events: [3], gainDb: 0 },
+    { op: 'gainEvents', track: 'Gtr', from: 30, gainDb: 0 },
+    { op: 'gainEvents', track: 'Vox', gainDb: 0 },
+  ]);
+  assert.match(r[0].error, /one of gainDb or addGainDb/);
+  assert.match(r[1].error, /one of gainDb or addGainDb/);
+  assert.match(r[2].error, /none of the picked events is audio/);
+  assert.match(r[3].error, /no event on the track matches/);
+  assert.match(r[4].error, /has no events/);
+  assert.deepEqual(s.log, []);
+});
+
 test('sections: add with a name, rename/resize/move by name or number, remove', () => {
   const { results, s } = run([
     { op: 'addSection', start: 16, end: 24, name: 'Bridge' },

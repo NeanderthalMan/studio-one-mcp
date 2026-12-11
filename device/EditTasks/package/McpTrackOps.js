@@ -527,6 +527,51 @@ mtoOps.selectEvents = function (context, op) {
 	return { selected: out };
 };
 
+// { track, events?, from?, to?, gainDb? | addGainDb? }: event gain (AudioFunctions
+// .modifyVolume, which adds dB) on every audio event the filter picks, or on all
+// of the track's events without one. gainDb sets each event to that gain; addGainDb
+// adds to whatever each has. One task, so one undo step. Instrument parts have no
+// volume curve and are skipped (listed in skipped), not an error unless nothing is left.
+mtoOps.gainEvents = function (context, op) {
+	var f = context.functions;
+	var root = f ? f.root : null;
+	var setting = typeof op.gainDb === "number", adding = typeof op.addGainDb === "number";
+	if (setting === adding) return { error: "give one of gainDb or addGainDb" };
+	var t = mtoTrack(context, op.track);
+	if (t.error) return t;
+	var list = mtoEvents(t.track);
+	var filtered = (op.events && typeof op.events.length === "number") || typeof op.from === "number" || typeof op.to === "number";
+	var picked;
+	if (filtered) {
+		var r = mtoFilterEvents(list, op);
+		if (r.error) return r;
+		picked = r.picked;
+	} else {
+		if (!list.length) return { error: "track " + op.track + " has no events" };
+		picked = [];
+		for (var i = 0; i < list.length; i++) picked.push({ event: list[i], number: i + 1 });
+	}
+	var audioPicked = [], skipped = [];
+	for (var j = 0; j < picked.length; j++) {
+		if (picked[j].event.volumeCurve) audioPicked.push(picked[j]);
+		else skipped.push(picked[j].number);
+	}
+	if (!audioPicked.length) return { error: "gain is for audio events; none of the picked events is audio" };
+	var audio = mtoFn(root, "createFunctions") ? root.createFunctions("AudioFunctions") : null;
+	if (!mtoFn(audio, "modifyVolume")) return { error: "event gain is not available" };
+	var changed = [];
+	audio.executeImmediately = true;
+	for (var k = 0; k < audioPicked.length; k++) {
+		var ev = audioPicked[k].event, n = audioPicked[k].number;
+		var before = mtoLevelDb(ev);
+		var delta = adding ? op.addGainDb : op.gainDb - (before || 0);
+		if (delta) audio.modifyVolume(ev, delta);
+		changed.push({ number: n, name: typeof ev.name === "string" ? ev.name : "", beforeDb: before, afterDb: mtoLevelDb(ev) });
+	}
+	audio.executeImmediately = false;
+	return { track: op.track, changed: changed, skipped: skipped };
+};
+
 // { track }: make it the focus track, where Edit/Paste puts the clipboard (the
 // track selection alone does not: pasting then made a new track).
 mtoOps.focusTrack = function (context, op) {
