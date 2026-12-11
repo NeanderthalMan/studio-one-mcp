@@ -398,6 +398,68 @@ mtoOps.selectEvent = function (context, op) {
 	return { selected: mtoEventInfo(pick.event, pick.number) };
 };
 
+// Which of a track's events (time order) a filter picks: events is a list of
+// numbers and names (a name must match exactly one event, so a repeated take
+// name cannot delete more than was meant), and from/to (seconds) keep events
+// that START in [from, to). Both given: an event must pass both. Returns
+// { picked: [{ event, number }] } or { error }.
+function mtoFilterEvents(list, op) {
+	var hasList = op.events && typeof op.events.length === "number";
+	var hasRange = typeof op.from === "number" || typeof op.to === "number";
+	if (!hasList && !hasRange) return { error: "a filter is required: events (numbers or names) and/or from/to (seconds)" };
+	var want = null;
+	if (hasList) {
+		if (!op.events.length) return { error: "events is empty" };
+		want = {};
+		for (var i = 0; i < op.events.length; i++) {
+			var w = op.events[i];
+			if (typeof w === "string") {
+				var hits = [];
+				for (var j = 0; j < list.length; j++) if (list[j].name === w) hits.push(j + 1);
+				if (!hits.length) return { error: "no event named " + w };
+				if (hits.length > 1) return { error: "event name " + w + " matches events " + hits.join(", ") + "; give the number" };
+				want[hits[0]] = true;
+			} else {
+				var p = mtoPickEvent(list, w, "event");
+				if (p.error) return p;
+				want[p.number] = true;
+			}
+		}
+	}
+	var from = typeof op.from === "number" ? op.from : -Infinity;
+	var to = typeof op.to === "number" ? op.to : Infinity;
+	if (!(to > from)) return { error: "to must be after from" };
+	var picked = [];
+	for (var k = 0; k < list.length; k++) {
+		var s = mtoEventStart(list[k]);
+		if (want && !want[k + 1]) continue;
+		if (s < from - 0.0005 || s >= to - 0.0005) continue;
+		picked.push({ event: list[k], number: k + 1 });
+	}
+	if (!picked.length) return { error: "no event on the track matches the filter" };
+	return { picked: picked };
+}
+
+// { track, events?: [number | name], from?, to? }: select exactly the events the
+// filter picks (and nothing else), so Event/Mute Events, Edit/Delete, trims and
+// splits act on those alone.
+mtoOps.selectEvents = function (context, op) {
+	var f = context.functions, e = context.editor;
+	var t = mtoTrack(context, op.track);
+	if (t.error) return t;
+	var r = mtoFilterEvents(mtoEvents(t.track), op);
+	if (r.error) return r;
+	var sf = mtoFn(e, "createSelectFunctions") ? e.createSelectFunctions(f) : null;
+	if (!mtoFn(sf, "select")) return { error: "selecting events is not available" };
+	var out = [];
+	for (var i = 0; i < r.picked.length; i++) {
+		sf.selectExclusive = i === 0;
+		sf.select(r.picked[i].event);
+		out.push(mtoEventInfo(r.picked[i].event, r.picked[i].number));
+	}
+	return { selected: out };
+};
+
 // { track }: make it the focus track, where Edit/Paste puts the clipboard (the
 // track selection alone does not: pasting then made a new track).
 mtoOps.focusTrack = function (context, op) {

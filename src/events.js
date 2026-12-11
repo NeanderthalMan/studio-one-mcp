@@ -83,3 +83,81 @@ export async function liveEvents(call, a) {
       throw new Error(`unknown action ${action}`);
   }
 }
+
+// ---- live_edit_events ------------------------------------------------------------
+//
+// Without a filter, the bridge's editEvents selects every event on the track and
+// runs the command. With one (events: numbers or names from live_events, and/or
+// from/to: events that START in [from, to)), the MCP Track Edit task selects just
+// those events and the command runs on that selection through the editor. The
+// playhead and the track selection are put back either way.
+const COMMANDS = {
+  mute: ['Event', 'Mute Events'], unmute: ['Event', 'Unmute Events'], toggleMute: ['Event', 'Toggle Mute'],
+  quantize: ['Event', 'Quantize'], transposeUp: ['Event', 'Transpose Events Up'], transposeDown: ['Event', 'Transpose Events Down'],
+  split: ['Edit', 'Split at Cursor'], trimStart: ['Event', 'Trim Start to Cursor'], trimEnd: ['Event', 'Trim End to Cursor'],
+  merge: ['Event', 'Merge Events'], delete: ['Edit', 'Delete'],
+};
+const AT_CURSOR = new Set(['split', 'trimStart', 'trimEnd']);
+
+export async function editEvents(call, a) {
+  const { track, action } = a;
+  const filtered = a.events !== undefined || a.from !== undefined || a.to !== undefined;
+  if (action !== 'move' && !COMMANDS[action]) throw new Error(`action must be one of move, ${Object.keys(COMMANDS).join(', ')}`);
+  if ((AT_CURSOR.has(action) || action === 'move') && a.at === undefined) throw new Error(`${action} needs at (seconds or bars)`);
+  if (!filtered) {
+    if (action === 'move') throw new Error('move needs events (or from/to) naming the one event to move');
+    return call('editEvents', { track, action, at: a.at });
+  }
+  const filter = { op: 'selectEvents', track };
+  if (a.events !== undefined) filter.events = Array.isArray(a.events) ? a.events : [a.events];
+  const from = await toSeconds(call, a.from);
+  const to = await toSeconds(call, a.to);
+  const at = await toSeconds(call, a.at);
+  if (from !== undefined) filter.from = from;
+  if (to !== undefined) filter.to = to;
+
+  const song = await call('song');
+  const before = await list(call, track);
+  let picked;
+  try {
+    try {
+      picked = (await trackTask(call, filter)).selected;
+    } catch (e) {
+      if (/unknown op selectEvents/.test(String(e.message))) throw new Error('the installed MCP Track Edit task predates event filters: run npm run install-device and restart Studio One');
+      throw e;
+    }
+    if (action === 'move') {
+      if (picked.length !== 1) throw new Error(`move takes one event; the filter matched ${picked.length} (${picked.map((e) => e.number).join(', ')})`);
+      await call('command', { category: 'Edit', name: 'Deselect All' });
+      const r = await trackTask(call, { op: 'editEvent', track, event: picked[0].number, to: at });
+      return { track, action, before: r.before, after: r.after, events: await list(call, track), note: 'One live_undo reverts the move.' };
+    }
+    if (AT_CURSOR.has(action)) await call('setTransport', { positionSeconds: at });
+    const [category, name] = COMMANDS[action];
+    const r = await call('editorCommand', { category, name });
+    if (!r.executed) throw new Error(`${category}/${name} is not available right now for those events`);
+  } finally {
+    await call('command', { category: 'Edit', name: 'Deselect All' }).catch(() => {});
+    await call('setTransport', { positionSeconds: song.transport.position.seconds }).catch(() => {});
+    await restoreSelection(call, song.selectedTracks);
+  }
+  const after = await list(call, track);
+  const out = { track, action, selected: picked, events: after };
+  const warning = checkEdit(action, picked, before, after);
+  if (warning) out.warning = warning;
+  return out;
+}
+
+// What the edit should have done to the picked events, and to no others. Only
+// the edits whose effect is visible in the event list are checked.
+export function checkEdit(action, picked, before, after) {
+  const nums = new Set(picked.map((e) => e.number));
+  if (action === 'delete') {
+    const gone = before.length - after.length;
+    return gone === picked.length ? null : `expected ${picked.length} event(s) deleted, but the track went from ${before.length} to ${after.length}`;
+  }
+  const want = { mute: () => true, unmute: () => false, toggleMute: (e) => !e.muted }[action];
+  if (!want || after.length !== before.length) return null;
+  const wrong = before.filter((e, i) => after[i].muted !== (nums.has(e.number) ? want(e) : e.muted)).map((e) => e.number);
+  return wrong.length ? `mute state is not as expected on event(s) ${wrong.join(', ')}; check live_events and live_undo if needed` : null;
+}
