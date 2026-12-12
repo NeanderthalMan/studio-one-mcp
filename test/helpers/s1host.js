@@ -13,7 +13,14 @@ export const MAILBOX = 'file:///mailbox/';
 // A document as the live object model showed it on 5.5.2: TransportPanel
 // parameters (tempo in bpm, times in seconds with a display string) and a
 // mainTrackList whose tracks with takes appear once per lane (same object).
-export function fakeDocument({ title = 'Live Song', tracks = [], tempo = 120 } = {}) {
+//
+// An instrument track's `instrument: { port, output }` is what its note channel's
+// "outputPort" and "instrumentOutput" parameters read on 5.5.2 ("Synth Input -
+// 4 - Mai Tai 2", and the instrument's audio channel label). `synths` is the
+// instrument rack, Environment/Synths: [{ name, preset, key }], found by key
+// (Inst01, Inst02… by default), each with a "deviceName" parameter and a Presets
+// child with "presetName".
+export function fakeDocument({ title = 'Live Song', tracks = [], tempo = 120, synths = [] } = {}) {
   // Bar strings like "9.1.1.0" at 120 bpm in 4/4: two seconds per bar.
   const fromBars = (str) => { const [bar, beat = 1] = str.split('.').map(Number); return (bar - 1) * 2 + (beat - 1) * 0.5; };
   const param = (name, value, { min = 0, max = 1, display } = {}) => ({
@@ -42,12 +49,22 @@ export function fakeDocument({ title = 'Live Song', tracks = [], tempo = 120 } =
     const inserted = [];
     return { label: t.channel || t.name, inserted, find: (n) => (n === 'Inserts' ? { insertDeviceClass: (cls) => (inserted.push(cls), {}) } : null) };
   });
+  const strParam = (name, value) => ({ name, value, min: 0, max: -1, string: value });
+  const noteChannel = (t) => {
+    const params = t.instrument ? { outputPort: strParam('outputPort', t.instrument.port), instrumentOutput: strParam('instrumentOutput', t.instrument.output) } : {};
+    return { label: t.channel || t.name, findParameter: (n) => params[n] || null };
+  };
+  const slots = new Map(synths.map((s, i) => {
+    const presets = { findParameter: (n) => (n === 'presetName' ? strParam(n, s.preset) : null) };
+    return [s.key || `Inst${String(i + 1).padStart(2, '0')}`, { findParameter: (n) => (n === 'deviceName' ? strParam(n, s.name) : null), find: (n) => (n === 'Presets' ? presets : null) }];
+  }));
+  const synthFolder = { name: 'Synths', numChildren: slots.size * 2, find: (n) => slots.get(n) || null };
   // takeEvents: one events array per take; `events` is shorthand for a single take.
   const makeTrack = (t, i) => {
     const takes = (t.takeEvents || [t.events || []]).map((list) => list.map((e) => ({ ...e })));
     const o = {
       name: t.name, mediaType: t.mediaType || 'Audio', color: t.color ?? 0xffc693, trackIndex: i + 1,
-      channel: { label: t.channel || t.name }, layers: { count: t.takes || takes.length },
+      channel: noteChannel(t), layers: { count: t.takes || takes.length },
       activeTake: 0,
       currentEvents: () => takes[o.activeTake] || [],
       isEmpty: () => !o.currentEvents().length,
@@ -89,6 +106,7 @@ export function fakeDocument({ title = 'Live Song', tracks = [], tempo = 120 } =
       '://studioapp/DocumentManager': { activeDocument: { title, path: { url: `file:///songs/${title}/${title}.song` } } },
       '://hostapp/DocumentManager/ActiveDocument/Environment/TransportPanel': transportPanel,
       '://hostapp/DocumentManager/ActiveDocument/Environment/Metronome': metronome,
+      '://hostapp/DocumentManager/ActiveDocument/Environment/Synths': synthFolder,
       // Mixer console channels: label, and an Inserts folder that takes a class id.
       '://hostapp/DocumentManager/ActiveDocument/Environment/MixerConsole': {
         getChannelList: () => ({ numChannels: consoleChannels.length, getChannel: (i) => consoleChannels[i] }),

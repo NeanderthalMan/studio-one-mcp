@@ -19,11 +19,12 @@ import { instrumentParams, setInstrumentParam } from './instrumentparams.js';
 import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets, loadSounds } from './instruments.js';
 import { songMixer, mixEdit, fileMixEdit } from './mixfile.js';
 import { songChords, chordEdit, fileChordEdit, QUALITIES } from './chordfile.js';
+import { songIo, ioEdit, fileIoEdit } from './audioio.js';
 import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
 import { tempo } from './tempo.js';
 import { trackEdit, addBus, trackTask, addInstrumentTrack, addPlugin, addFxSend, createPart, addNotes } from './tracks.js';
-import { liveEvents } from './events.js';
+import { liveEvents, editEvents } from './events.js';
 import { timeSignature } from './signatures.js';
 import { writeAutomation } from './automation.js';
 import { toSeconds } from './time.js';
@@ -209,7 +210,7 @@ server.tool(
 
 server.tool(
   'live_tracks',
-  'Tracks of the song open in Studio One right now, with media type, colour, mixer channel, number of takes, selection, and (by default) their events: name, start/end/length in seconds, muted.',
+  'Tracks of the song open in Studio One right now, with media type, colour, mixer channel, number of takes, selection, and (by default) their events: name, start/end/length in seconds, muted. Each instrument track also has instrument: the instance it plays (name like "Mai Tai 2", rack number, preset, presetEdited), the label of that instrument\'s audio channel (where the track sounds), and sharedWith when other tracks play the same instance; null when it is connected to none. A track whose instrument channel is not its own was wired to another track\'s instrument: live_track_edit action instrument repoints it.',
   {
     name: z.string().optional().describe('Only tracks whose name contains this'),
     events: z.boolean().optional().describe('Include events (default true)'),
@@ -443,13 +444,18 @@ server.tool(
 
 server.tool(
   'live_edit_events',
-  'Edit all events on one track in the running Studio One: mute, unmute, toggleMute, quantize, transposeUp/Down (instrument parts), split / trimStart / trimEnd at a time (seconds or bars), merge, delete. Returns the track\'s events afterwards. Use live_undo to revert.',
+  'Edit events (audio clips or instrument parts) on one track in the running Studio One: mute, unmute, toggleMute, quantize, transposeUp/Down (instrument parts), split / trimStart / trimEnd at a time (seconds or bars), merge, delete, move one event so it starts at a time, or gain (audio event gain: db sets each event to that many dB, add_db adds to each; instrument parts are skipped; one live_undo reverts it). Without a filter it acts on ALL events on the track. To act on some of them, pass events (numbers in time order or names, as live_events lists them; a name must match exactly one event) and/or from / to (events that START in [from, to)); both together must both match. Returns the events it selected, the track\'s events afterwards, and a warning if the result does not look like the edit asked for. Use live_undo to revert.',
   {
     track: z.string(),
-    action: z.enum(['mute', 'unmute', 'toggleMute', 'quantize', 'transposeUp', 'transposeDown', 'split', 'trimStart', 'trimEnd', 'merge', 'delete']),
-    at: TIME.optional().describe('Required for split, trimStart, trimEnd'),
+    action: z.enum(['mute', 'unmute', 'toggleMute', 'quantize', 'transposeUp', 'transposeDown', 'split', 'trimStart', 'trimEnd', 'merge', 'delete', 'move', 'gain']),
+    at: TIME.optional().describe('Required for split, trimStart, trimEnd (the cut point) and move (the new start)'),
+    events: z.union([z.number().int(), z.string(), z.array(z.union([z.number().int(), z.string()]))]).optional().describe('Only these events: number(s) from live_events, or name(s)'),
+    from: TIME.optional().describe('Only events starting at or after this position'),
+    to: TIME.optional().describe('Only events starting before this position'),
+    db: z.number().optional().describe('gain: set each event\'s gain to this many dB'),
+    add_db: z.number().optional().describe('gain: add this many dB to each event\'s gain'),
   },
-  guard((a) => call('editEvents', a)),
+  guard((a) => editEvents(call, a)),
 );
 
 server.tool(
@@ -615,6 +621,72 @@ server.tool(
         }
       : null;
     return liveEditSong(call, edit);
+  }),
+);
+
+// ---- Song Setup audio I/O (so-2cc8q) ----------------------------------------------
+// Studio One's scripts cannot reach the Audio I/O Setup, so both tools work on the
+// saved song: Devices/audioiomanager.xml.
+
+const IO_SONG = z.string().optional().describe('Song title or .song path. Default: the song open in Studio One');
+const IO_DEVICE = z.string().optional().describe('Audio device by name (or part of one) or id; default the one the song was last saved with. live_io also takes "all"');
+const PORTS = z.array(z.number().int().min(1)).describe('Device port numbers from 1, as Studio One shows them: one for a mono input, two (L, R) for stereo; [] unmaps it');
+
+async function openSongPath() {
+  const song = await call('song');
+  if (!song.fileUrl) throw new Error('The open song has never been saved; save it once (File/Save As) so it has a file');
+  return fileURLToPath(song.fileUrl);
+}
+
+// The path of `song` and whether it is the song open in Studio One (a bridge that does not answer means no).
+async function ioTarget(song) {
+  if (!song) return { path: await openSongPath(), open: true };
+  const path = resolveSong(song).path;
+  try {
+    const now = await call('song', {}, { timeoutMs: 2500 });
+    if (now?.fileUrl && fileURLToPath(now.fileUrl) === path) return { path, open: true };
+  } catch {
+    // Studio One is not running, or no song is open
+  }
+  return { path, open: false };
+}
+
+server.tool(
+  'live_io',
+  "A song's Audio I/O Setup (Song Setup > Audio I/O Setup): each song input and output (label, mono or stereo, main out marked) with the device ports it uses, numbered from 1, and the device's input and output counts. A song keeps one assignment per audio device it has been used with; the default is the one it was last saved with, and otherDevices names the rest. Warnings flag inputs with no port, a main out with no port, and ports past the device's count (Studio One counts the RECORDING device's inputs: if that is not the device playback uses, Song Setup shows only its inputs). Read from the saved song file, since Studio One's scripts cannot reach this: for the open song it is the last save (`unsaved` says when there are unsaved changes).",
+  { song: IO_SONG, device: IO_DEVICE },
+  guard(async ({ song, device }) => {
+    if (song) {
+      const { path, otherMatches } = resolveSong(song);
+      return { song: path, ...songIo(readFileSync(path), { device }), ...(otherMatches.length ? { otherMatches } : {}) };
+    }
+    const path = await openSongPath();
+    const canSave = await call('command', { category: 'File', name: 'Save', checkOnly: true }).catch(() => null);
+    return { song: path, ...(canSave?.enabled ? { unsaved: 'the open song has unsaved changes; this is its last save' } : {}), ...songIo(readFileSync(path), { device }) };
+  }),
+);
+
+server.tool(
+  'live_set_io',
+  'Map a song\'s inputs and outputs to audio device ports (Song Setup > Audio I/O Setup) on one device (default: the one the song was last saved with). Applied in this order: copy_from copies every mapping from another device the song has been used with (e.g. the interface it used before an aggregate device); inputs_in_order maps the song\'s inputs, in Song Setup order, to consecutive device inputs from first_port (Channel 1..N to inputs 1..N; a stereo input takes two); inputs and outputs set single ones by label ("main" is the main out; a number is the Nth song input); main_out sets the main out\'s L/R pair. ' +
+    'For the song open in Studio One this stops the transport, saves, closes the song, writes Devices/audioiomanager.xml and reopens it (about 10-30 s; undo history is lost; the old file is kept as "<song> before-io.song.bak"); a song that is not open is edited on disk. The request is checked before the song is closed. Returns the changes and the device\'s I/O afterwards, as live_io shows it. Ports past the device\'s reported count are written, with a warning.',
+  {
+    song: IO_SONG,
+    device: IO_DEVICE,
+    copy_from: z.string().optional().describe('Another device in this song, by name (or part of one) or id, to copy every mapping from'),
+    inputs_in_order: z
+      .union([z.literal(true), z.object({ first_port: z.number().int().min(1).optional(), count: z.number().int().min(1).optional() })])
+      .optional()
+      .describe('Map song inputs in order to consecutive device inputs: true, or { first_port (default 1), count (default all) }'),
+    inputs: z.array(z.object({ input: z.string().describe('Song input label, e.g. "Channel 3"'), ports: PORTS })).optional(),
+    outputs: z.array(z.object({ output: z.string().describe('Song output label; "main" is the main out'), ports: PORTS })).optional(),
+    main_out: z.array(z.number().int().min(1)).length(2).optional().describe('Device output pair for the main out, e.g. [1, 2]'),
+  },
+  guard(async ({ song, ...edits }) => {
+    const target = await ioTarget(song);
+    if (!target.open) return fileIoEdit(target.path, edits);
+    ioEdit(readFileSync(target.path), edits); // refuse a bad request before anything is saved or closed
+    return liveEditSong(call, (buf) => ioEdit(buf, edits), { backupAs: 'io' });
   }),
 );
 
@@ -868,10 +940,10 @@ server.tool(
 
 server.tool(
   'live_track_edit',
-  'Edit a track by exact name in the running Studio One: rename (and its mixer channel), color ("#rrggbb"), remove, move (reorder: put it just before or after another track; both at the top level, not inside a folder), route (send its channel\'s output to a bus or output, by channel name), folder (move it into a folder track, creating it with create: true; the folder is expanded so the track stays visible to these tools), or renameEvents (name every event on it, numbered in time order if asked). Rename and colour are not on the undo stack; route is set back by routing to the "before" channel the result gives; remove, move, folder and renameEvents undo with live_undo. The track selection is kept. Move, route, folder and renameEvents run through the MCP Track Edit task installed with the device.',
+  'Edit a track by exact name in the running Studio One: rename (and its mixer channel), color ("#rrggbb"), remove, move (reorder: put it just before or after another track; both at the top level, not inside a folder), route (send its channel\'s output to a bus or output, by channel name), folder (move it into a folder track, creating it with create: true; the folder is expanded so the track stays visible to these tools), renameEvents (name every event on it, numbered in time order if asked), or instrument (make an instrument track play another instrument already in the song: by rack number, instance name like "Mai Tai 2", or its audio channel name, as live_tracks shows them; the result has before and after). Rename and colour are not on the undo stack; route is set back by routing to the "before" channel the result gives; remove, move, folder and renameEvents undo with live_undo, and instrument is set back with the "before" instrument. The track selection is kept. Move, route, folder, renameEvents and instrument run through the MCP Track Edit task installed with the device.',
   {
     track: z.string(),
-    action: z.enum(['rename', 'color', 'remove', 'move', 'route', 'folder', 'renameEvents']),
+    action: z.enum(['rename', 'color', 'remove', 'move', 'route', 'folder', 'renameEvents', 'instrument']),
     name: z.string().optional().describe('For rename and renameEvents'),
     color: z.string().optional().describe('For color: "#rrggbb"'),
     to: z.string().optional().describe('For route: destination channel name, e.g. "Bus 1" or "Main"'),
@@ -880,6 +952,8 @@ server.tool(
     numbered: z.boolean().optional().describe('For renameEvents: add (01), (02)… in time order'),
     before: z.string().optional().describe('For move: put the track just before this track'),
     after: z.string().optional().describe('For move: put the track just after this track'),
+    instrument: z.union([z.string(), z.number().int()]).optional().describe('For instrument: the rack number, instance name ("Mai Tai 2") or instrument channel name to play'),
+    port: z.number().int().min(0).optional().describe("For instrument: which of the instrument's inputs (0, the first, by default; a multi-timbral instrument has one per MIDI channel)"),
   },
   guard((a) => trackEdit(call, a)),
 );

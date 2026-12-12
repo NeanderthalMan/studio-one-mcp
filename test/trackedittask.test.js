@@ -10,9 +10,17 @@ const pkg = (f) => readFileSync(fileURLToPath(new URL(`../device/EditTasks/packa
 const source = pkg('McpTrackEdit.js');
 const MAILBOX = 'file:///mb/';
 
-function load() {
+// plugins: [{ name, id }] for the plug-in picker (Host:PlugInMenuParam), effects only.
+function load({ plugins = [] } = {}) {
   const files = new Map();
+  const menu = {
+    min: 0, max: -1, value: 0, string: '', list: [],
+    setCategory(cat) { this.list = cat === 'AudioEffect' ? plugins : []; this.max = this.list.length - 1; },
+    setValue(i) { this.value = i; this.string = this.list[i]?.name ?? ''; },
+    getSelectedClass() { return this.list[this.value]?.id ?? null; },
+  };
   const Host = {
+    Classes: { createInstance: (n) => (n === 'Host:PlugInMenuParam' ? menu : null) },
     Url: (u) => ({ url: u }),
     IO: {
       File: (u) => ({ exists: () => files.has(u.url) }),
@@ -180,6 +188,90 @@ test('editEvent: an unknown event number or track is an error and nothing change
   assert.deepEqual(s.log, []);
 });
 
+// Two overlapping takes and a later clip on Gtr, with a recording select function.
+function takesSong() {
+  const s = song();
+  const t = (x) => ({ seconds: x, musical: x * 2, as: (f) => (f === 2 ? x * 2 : x) });
+  const ev = (name, a, b) => ({ name, startTime: t(a), endTime: t(b), start: a * 2, length: (b - a) * 2, offset: 0, timeFormat: 2 });
+  const gtr = s.tracks.find((x) => x.name === 'Gtr');
+  gtr.events.push(ev('A Minor 14:25:43', 3, 9), ev('Outro', 20, 24));
+  const selection = [];
+  s.context.editor.createSelectFunctions = () => ({ selectExclusive: true, select(e) { if (this.selectExclusive) selection.length = 0; selection.push(e.name); } });
+  return { ...s, selection };
+}
+
+function runOn(s, ops) {
+  const t = load();
+  t.request(ops);
+  t.task.performEdit(s.context);
+  return t.result().results;
+}
+
+test('selectEvents selects exactly the events picked by number, name or start range', () => {
+  const s = takesSong();
+  const [byNumber, byName, byRange, both] = runOn(s, [
+    { op: 'selectEvents', track: 'Gtr', events: [1] },
+    { op: 'selectEvents', track: 'Gtr', events: ['A Minor 14:25:43', 'Outro'] },
+    { op: 'selectEvents', track: 'Gtr', from: 2.5, to: 20 },
+    { op: 'selectEvents', track: 'Gtr', events: [1, 2], from: 3 },
+  ]);
+  assert.deepEqual(byNumber.selected.map((e) => [e.number, e.name]), [[1, 'Gtr']]);
+  assert.deepEqual(byName.selected.map((e) => e.number), [2, 3]);
+  assert.deepEqual(byRange.selected.map((e) => e.number), [2]);
+  assert.deepEqual(both.selected.map((e) => e.number), [2]);
+  assert.deepEqual(s.selection, ['A Minor 14:25:43']);
+});
+
+test('selectEvents: a repeated name, a missing event, an empty match or no filter is an error and selects nothing', () => {
+  const s = takesSong();
+  s.tracks.find((x) => x.name === 'Gtr').events[2].name = 'Gtr';
+  const r = runOn(s, [
+    { op: 'selectEvents', track: 'Gtr', events: ['Gtr'] },
+    { op: 'selectEvents', track: 'Gtr', events: [4] },
+    { op: 'selectEvents', track: 'Gtr', from: 30 },
+    { op: 'selectEvents', track: 'Gtr' },
+    { op: 'selectEvents', track: 'Gtr', from: 5, to: 5 },
+  ]);
+  assert.match(r[0].error, /matches events 1, 3; give the number/);
+  assert.match(r[1].error, /event 4 does not exist \(there are 3\)/);
+  assert.match(r[2].error, /no event on the track matches/);
+  assert.match(r[3].error, /a filter is required/);
+  assert.match(r[4].error, /to must be after from/);
+  assert.deepEqual(s.selection, []);
+});
+
+test('gainEvents sets or adds gain on all audio events, or on the filtered ones, skipping parts', () => {
+  const s = takesSong();
+  const gtr = s.tracks.find((x) => x.name === 'Gtr');
+  gtr.events[1].volumeCurve = { level: 10 ** (-6 / 20) };
+  const [all, some] = runOn(s, [
+    { op: 'gainEvents', track: 'Gtr', gainDb: 12 },
+    { op: 'gainEvents', track: 'Gtr', events: ['A Minor 14:25:43'], addGainDb: -3 },
+  ]);
+  assert.deepEqual(all.changed.map((e) => [e.number, e.beforeDb, e.afterDb]), [[1, 0, 12], [2, -6, 12]]);
+  assert.deepEqual(all.skipped, [3]);
+  assert.deepEqual(some.changed.map((e) => [e.number, e.beforeDb, e.afterDb]), [[2, 12, 9]]);
+  assert.deepEqual(some.skipped, []);
+  assert.deepEqual(s.log.filter(([k]) => k === 'gain').map(([, db]) => Math.round(db * 100) / 100), [12, 18, -3]);
+});
+
+test('gainEvents: neither or both of gainDb/addGainDb, only parts, or a bad filter is an error and changes nothing', () => {
+  const s = takesSong();
+  const r = runOn(s, [
+    { op: 'gainEvents', track: 'Gtr' },
+    { op: 'gainEvents', track: 'Gtr', gainDb: 1, addGainDb: 1 },
+    { op: 'gainEvents', track: 'Gtr', events: [3], gainDb: 0 },
+    { op: 'gainEvents', track: 'Gtr', from: 30, gainDb: 0 },
+    { op: 'gainEvents', track: 'Vox', gainDb: 0 },
+  ]);
+  assert.match(r[0].error, /one of gainDb or addGainDb/);
+  assert.match(r[1].error, /one of gainDb or addGainDb/);
+  assert.match(r[2].error, /none of the picked events is audio/);
+  assert.match(r[3].error, /no event on the track matches/);
+  assert.match(r[4].error, /has no events/);
+  assert.deepEqual(s.log, []);
+});
+
 test('sections: add with a name, rename/resize/move by name or number, remove', () => {
   const { results, s } = run([
     { op: 'addSection', start: 16, end: 24, name: 'Bridge' },
@@ -292,4 +384,132 @@ test('addNotes goes into the part asked for, by number or name; bad notes are re
   assert.deepEqual(s.keys.events[1].notes.map((n) => [n.pitch, n.beat]), [[60, 1]]);
   assert.match(results[3].error, /part 3 does not exist \(there are 2\)/);
   assert.match(results[4].error, /notes: one or more/);
+});
+
+// ---- plug-ins and FX sends on instrument channels ------------------------------------
+//
+// getChannelList(1) lists an instrument track's note channel and its instrument's
+// audio channel under the same (linked) label; only the audio channel has
+// Inserts and Sends folders.
+function mixerSong() {
+  const inserted = [];
+  const folders = (label) => ({ Inserts: { kind: 'Inserts', of: label }, Sends: { kind: 'Sends', of: label } });
+  const audio = (label) => { const f = folders(label); return { label, kind: 'audio', find: (n) => f[n] || null }; };
+  const note = (label) => ({ label, kind: 'note', find: () => null });
+  const channels = [note('Horns'), audio('Horns'), audio('Vox'), audio('Gtr'), audio('Gtr'), note('Keys')];
+  const dev = { insertDevice: (folder, cls) => (inserted.push([folder.kind, folder.of, cls]), {}) };
+  const context = {
+    functions: {
+      root: {
+        environment: { find: (n) => (n === 'MixerConsole' ? { getChannelList: () => ({ numChannels: channels.length, getChannel: (i) => channels[i] }) } : null) },
+        createFunctions: (n) => (n === 'DeviceEditFunctions' ? dev : null),
+      },
+    },
+  };
+  return { context, inserted };
+}
+
+function runMixer(ops) {
+  const t = load({ plugins: [{ name: 'Pro EQ', id: 'cls-eq' }, { name: 'Room Reverb', id: 'cls-verb' }] });
+  const s = mixerSong();
+  t.request(ops);
+  t.task.performEdit(s.context);
+  return { results: t.result().results, s };
+}
+
+test('addPlugin and addFxSend on an instrument channel go to its audio channel, not the note channel', () => {
+  const { results, s } = runMixer([
+    { op: 'addPlugin', channel: 'Horns', plugin: 'Pro EQ' },
+    { op: 'addFxSend', channel: 'Horns', plugin: 'Room Reverb' },
+    { op: 'addPlugin', channel: 'Vox', plugin: 'pro eq' },
+  ]);
+  assert.deepEqual(results.map((r) => r.error), [undefined, undefined, undefined]);
+  assert.deepEqual(results[0], { op: 'addPlugin', channel: 'Horns', added: 'Pro EQ' });
+  assert.deepEqual(results[1], { op: 'addFxSend', channel: 'Horns', added: 'Room Reverb' });
+  assert.deepEqual(s.inserted, [['Inserts', 'Horns', 'cls-eq'], ['Sends', 'Horns', 'cls-verb'], ['Inserts', 'Vox', 'cls-eq']]);
+});
+
+test('addPlugin: two audio channels with one label are still ambiguous; a lone note channel has no inserts', () => {
+  const { results, s } = runMixer([
+    { op: 'addPlugin', channel: 'Gtr', plugin: 'Pro EQ' },
+    { op: 'addFxSend', channel: 'Keys', plugin: 'Room Reverb' },
+    { op: 'addPlugin', channel: 'Bass', plugin: 'Pro EQ' },
+  ]);
+  assert.match(results[0].error, /channel name is ambiguous: Gtr/);
+  assert.match(results[1].error, /Keys has no sends to add to/);
+  assert.match(results[2].error, /no channel named Bass/);
+  assert.deepEqual(s.inserted, []);
+});
+
+// ---- which instrument a track plays ---------------------------------------------------
+//
+// The rack (Environment/Synths) as 5.5.2 shows it: slots found by name Inst01…,
+// a "deviceName" parameter with the instance name; AudioSynth channels ChannelNN
+// in the mixer belong to slot InstNN. MusicPartFunctions.connectTrackWithInstrument
+// (track, slot, portIndex, recordExclusive) is what Add Instrument Track uses.
+function rackSong({ connect = () => 1 } = {}) {
+  const s = song();
+  const music = (name) => { const t = { name, mediaType: 'Music', parentFolderID: '', events: [] }; t.createIterator = () => ({ next: () => null }); return t; };
+  s.tracks.push(music('Bass'), music('Keys'));
+  const slot = (key, name) => ({ key, findParameter: (n) => (n === 'deviceName' ? { string: name } : null) });
+  const slots = { Inst01: slot('Inst01', 'Impact'), Inst02: slot('Inst02', 'Mai Tai'), Inst04: slot('Inst04', 'Mai Tai 2') };
+  const channels = [
+    { label: 'Bass', channelType: 'MusicTrack', name: 'Channel01' },
+    { label: 'Drums', channelType: 'AudioSynth', name: 'Channel01' },
+    { label: 'Bass', channelType: 'AudioSynth', name: 'Channel02' },
+    { label: 'Pad', channelType: 'AudioSynth', name: 'Channel04' },
+    { label: 'Twin', channelType: 'AudioSynth', name: 'Channel01' },
+    { label: 'Twin', channelType: 'AudioSynth', name: 'Channel02' },
+  ];
+  const connected = [];
+  const parts = { connectTrackWithInstrument: (t, sl, port, excl) => (connected.push([t.name, sl.key, port, excl]), connect()) };
+  const env = {
+    find: (n) => (n === 'Synths' ? { numChildren: 6, find: (k) => slots[k] || null }
+      : n === 'MixerConsole' ? { getChannelList: () => ({ numChannels: channels.length, getChannel: (i) => channels[i] }) } : null),
+  };
+  const make = s.context.functions.root.createFunctions;
+  s.context.functions.root.createFunctions = (n) => (n === 'MusicPartFunctions' ? parts : make(n));
+  s.context.functions.root.environment = env;
+  return { ...s, connected };
+}
+
+function runRack(ops, opts) {
+  const t = load();
+  const s = rackSong(opts);
+  t.request(ops);
+  t.task.performEdit(s.context);
+  return { results: t.result().results, s };
+}
+
+test('setInstrument connects a track to a rack instrument by instance name, number or channel label', () => {
+  const { results, s } = runRack([
+    { op: 'setInstrument', track: 'Keys', instrument: 'Mai Tai 2' },
+    { op: 'setInstrument', track: 'Keys', instrument: '2', port: 3 },
+    { op: 'setInstrument', track: 'Bass', instrument: 'Pad' },
+    { op: 'setInstrument', track: 'Keys', instrument: 'mai tai 2' },
+  ]);
+  assert.deepEqual(results.map((r) => r.error), [undefined, undefined, undefined, undefined]);
+  assert.deepEqual(results[0], { op: 'setInstrument', track: 'Keys', instrument: 'Mai Tai 2', number: 3, port: 0, connected: true });
+  assert.deepEqual([results[1].instrument, results[1].number, results[1].port], ['Mai Tai', 2, 3]);
+  assert.deepEqual(s.connected, [['Keys', 'Inst04', 0, false], ['Keys', 'Inst02', 3, false], ['Bass', 'Inst04', 0, false], ['Keys', 'Inst04', 0, false]]);
+});
+
+test('setInstrument refuses audio tracks, unknown or ambiguous instruments, and reports a refused connection', () => {
+  const { results, s } = runRack([
+    { op: 'setInstrument', track: 'Vox', instrument: 'Mai Tai' },
+    { op: 'setInstrument', track: 'Keys', instrument: 'Juno' },
+    { op: 'setInstrument', track: 'Keys', instrument: '7' },
+    { op: 'setInstrument', track: 'Keys', instrument: 'Twin' },
+    { op: 'setInstrument', track: 'Keys' },
+    { op: 'setInstrument', track: 'Nope', instrument: 'Mai Tai' },
+  ]);
+  assert.match(results[0].error, /Vox is not an instrument track/);
+  assert.match(results[1].error, /no instrument named Juno \(the rack: 1 Impact, 2 Mai Tai, 3 Mai Tai 2\)/);
+  assert.match(results[2].error, /no instrument number 7/);
+  assert.match(results[3].error, /instrument channel name is ambiguous: Twin/);
+  assert.match(results[4].error, /instrument: a rack number/);
+  assert.match(results[5].error, /no track named Nope/);
+  assert.deepEqual(s.connected, []);
+  const refused = runRack([{ op: 'setInstrument', track: 'Keys', instrument: 'Mai Tai' }], { connect: () => 0 });
+  assert.equal(refused.results[0].connected, false);
 });

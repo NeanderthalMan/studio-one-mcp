@@ -57,9 +57,22 @@ export async function trackTask(call, op) {
   return r;
 }
 
-export async function trackEdit(call, { track, action, name, color, to, folder, create, numbered, before, after }) {
+export async function trackEdit(call, { track, action, name, color, to, folder, create, numbered, before, after, instrument, port }) {
   const t = await findTrack(call, track);
   switch (action) {
+    case 'instrument': {
+      // Which instrument in the rack an instrument track plays (connectTrackWithInstrument,
+      // as Studio One's own Add Instrument Track does). Checked by reading the track back.
+      if (instrument === undefined || instrument === null || String(instrument) === '') throw new Error('instrument needs instrument (a rack number, instrument name like "Mai Tai 2", or its channel name)');
+      if (t.instrument === undefined) throw new Error(`${track} is not an instrument track`);
+      const was = t.instrument;
+      const r = await trackTask(call, { op: 'setInstrument', track, instrument: String(instrument), ...(port !== undefined ? { port } : {}) });
+      const now = (await findTrack(call, track)).instrument ?? null;
+      if (!now || now.name !== r.instrument) {
+        throw new Error(`Studio One did not connect ${track} to ${r.instrument}: it plays ${now ? now.name : 'nothing'}`);
+      }
+      return { track, before: was, after: now, note: `live_undo should put it back; or set instrument to ${was ? `"${was.name}"` : 'the "before" instrument'}.` };
+    }
     case 'move': {
       if ((before === undefined) === (after === undefined)) throw new Error('move needs exactly one of before or after (a track name)');
       const r = await trackTask(call, { op: 'moveTrack', track, before, after });

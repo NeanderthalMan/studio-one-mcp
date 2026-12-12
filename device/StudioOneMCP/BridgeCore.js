@@ -318,6 +318,7 @@ class Bridge {
         const filter = args.name ? String(args.name).toLowerCase() : null;
         const selected = selectedTracks(list);
         const out = [];
+        let slots = null; // the instrument rack, read once and only if an instrument track is listed
         for (const t of uniqueTracks(list)) {
             const name = String(t.name);
             if (filter && name.toLowerCase().indexOf(filter) < 0) continue;
@@ -330,12 +331,22 @@ class Bridge {
                 takes: t.layers && has(t.layers, "count", "number") ? t.layers.count : null,
                 selected: selected.indexOf(t) >= 0,
             };
+            if (entry.mediaType === "Music") {
+                if (!slots) slots = synthSlots();
+                entry.instrument = trackInstrument(t, slots);
+            }
             if (withEvents) {
                 const events = trackEvents(t);
                 entry.eventCount = events.length;
                 entry.events = events.slice(0, maxEvents);
             }
             out.push(entry);
+        }
+        // Several tracks playing one instrument instance all sound through its channel.
+        for (const e of out) {
+            if (!e.instrument || e.instrument.number === null) continue;
+            const others = out.filter(o => o !== e && o.instrument && o.instrument.number === e.instrument.number).map(o => o.name);
+            if (others.length) e.instrument.sharedWith = others;
         }
         return out;
     }
@@ -854,6 +865,52 @@ function uniqueTracks(list) {
         if (t && out.indexOf(t) < 0) out.push(t);
     }
     return out;
+}
+
+// The instrument rack (Environment/Synths) in order: [{ number, name, preset }].
+// Seen on 5.5.2: its slots are found by name, Inst01, Inst02…; a slot's
+// "deviceName" parameter is the instance name ("Mai Tai 2"), and its Presets
+// child's "presetName" is the preset ("default*" once edited). numChildren
+// counts more than the slots, so names are tried up to a bound.
+function synthSlots() {
+    const folder = docObject("Environment/Synths");
+    const out = [];
+    if (!folder || !has(folder, "find", "function")) return out;
+    for (let i = 1; i <= 128; i++) {
+        const slot = folder.find("Inst" + (i < 10 ? "0" : "") + i);
+        if (!slot) continue;
+        out.push({ number: out.length + 1, name: paramString(slot, "deviceName"), preset: paramString(has(slot, "find", "function") ? slot.find("Presets") : null, "presetName") });
+    }
+    return out;
+}
+
+function paramString(obj, name) {
+    const p = obj && has(obj, "findParameter", "function") ? obj.findParameter(name) : null;
+    return p && p.string !== undefined && p.string !== null && String(p.string) !== "" ? String(p.string) : null;
+}
+
+// The instrument an instrument track plays, from its note channel (5.5.2):
+// "outputPort" reads "<instrument input> - <rack number> - <instance name>"
+// ("CH 1 - 1 - AUSampler", "Synth Input - 4 - Mai Tai 2"), and
+// "instrumentOutput" is the label of the instrument's audio channel (it follows
+// a relabel), which is where the track sounds. null: connected to nothing.
+function trackInstrument(track, slots) {
+    const ch = track.channel || null;
+    const port = paramString(ch, "outputPort");
+    if (!port) return null;
+    const m = /^(.+?) - (\d+) - (.+)$/.exec(port);
+    const name = m ? m[3] : port;
+    const n = m ? Number(m[2]) : null;
+    const slot = slots.filter(s => s.number === n && s.name === name)[0] || slots.filter(s => s.name === name)[0] || null;
+    const preset = slot ? slot.preset : null;
+    return {
+        name: name,
+        number: slot ? slot.number : n,
+        preset: preset ? preset.replace(/\*$/, "") : null,
+        presetEdited: preset ? /\*$/.test(preset) : null,
+        channel: paramString(ch, "instrumentOutput"),
+        input: m ? m[1] : null,
+    };
 }
 
 function selectedTracks(list) {

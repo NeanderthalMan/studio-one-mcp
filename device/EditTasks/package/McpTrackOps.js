@@ -137,20 +137,30 @@ function mtoPluginClass(name, category) {
 	return { cls: menu.getSelectedClass(), name: String(menu.string) };
 }
 
-function mtoChannel(context, label) {
+// A mixer channel by label. getChannelList(1) lists an instrument track's note
+// channel and its instrument's audio channel under one label (the two labels are
+// linked, so renaming cannot separate them). With folderName ("Inserts" or
+// "Sends"), a label shared by several channels resolves to the one channel that
+// has that folder: the instrument's audio channel.
+function mtoChannel(context, label, folderName) {
 	var root = context.functions ? context.functions.root : null;
 	var env = root ? root.environment : null;
 	var con = mtoFn(env, "find") ? env.find("MixerConsole") : null;
 	if (!mtoFn(con, "getChannelList")) return { error: "the mixer console is not available" };
 	var list = con.getChannelList(1);
 	if (!list || !mtoFn(list, "getChannel")) return { error: "the mixer console is not available" };
-	var hit = null, n = 0;
+	var hits = [];
 	for (var i = 0; i < list.numChannels; i++) {
 		var c = list.getChannel(i);
-		if (c && c.label === label) { hit = c; n++; }
+		if (c && c.label === label) hits.push(c);
 	}
-	if (n !== 1) return { error: n ? "channel name is ambiguous: " + label : "no channel named " + label };
-	return { channel: hit };
+	if (hits.length > 1 && folderName) {
+		var withFolder = [];
+		for (var k = 0; k < hits.length; k++) if (mtoFn(hits[k], "find") && hits[k].find(folderName)) withFolder.push(hits[k]);
+		if (withFolder.length === 1) return { channel: withFolder[0] };
+	}
+	if (hits.length !== 1) return { error: hits.length ? "channel name is ambiguous: " + label : "no channel named " + label };
+	return { channel: hits[0] };
 }
 
 function mtoDeviceFunctions(context) {
@@ -163,7 +173,7 @@ function mtoDeviceFunctions(context) {
 function mtoInsertInto(context, op, folderName) {
 	var p = mtoPluginClass(op.plugin, "AudioEffect");
 	if (p.error) return p;
-	var c = mtoChannel(context, op.channel);
+	var c = mtoChannel(context, op.channel, folderName);
 	if (c.error) return c;
 	var folder = mtoFn(c.channel, "find") ? c.channel.find(folderName) : null;
 	if (!folder) return { error: op.channel + " has no " + folderName.toLowerCase() + " to add to" };
@@ -199,6 +209,73 @@ mtoOps.addInstrumentTrack = function (context, op) {
 	if (!track) return { error: "Studio One did not add the track" };
 	if (!slot) return { error: "the track was added but " + p.name + " was not", track: String(track.name) };
 	return { track: String(track.name), instrument: p.name, connected: !!connected, channel: track.channel && typeof track.channel.label === "string" ? track.channel.label : null };
+};
+
+// The instrument rack in order: [{ slot, number, name }]. Slots are found by name
+// (Inst01, Inst02…) and their "deviceName" parameter is the instance name
+// ("Mai Tai 2"), unique in a song. The number is the one an instrument track's
+// "outputPort" shows ("Synth Input - 4 - Mai Tai 2"): in the songs checked
+// (5.5.2, 2026-12-11) it was always the slot's position in this order.
+function mtoSynthSlots(synths) {
+	var out = [];
+	if (!mtoFn(synths, "find")) return out;
+	for (var i = 1; i <= 128; i++) {
+		var slot = synths.find("Inst" + (i < 10 ? "0" : "") + i);
+		if (!slot) continue;
+		var p = mtoFn(slot, "findParameter") ? slot.findParameter("deviceName") : null;
+		out.push({ slot: slot, number: out.length + 1, name: p && p.string !== undefined && p.string !== null ? String(p.string) : null, key: "Inst" + (i < 10 ? "0" : "") + i });
+	}
+	return out;
+}
+
+// The slot asked for: its rack number, its instance name, or the label of its
+// audio channel (an AudioSynth channel ChannelNN belongs to slot InstNN; that
+// held for every instrument track in the songs checked).
+function mtoPickSlot(context, slots, which) {
+	var s = String(which), i;
+	if (/^\d+$/.test(s)) {
+		for (i = 0; i < slots.length; i++) if (slots[i].number === Number(s)) return slots[i];
+		return { error: "no instrument number " + s + " (the rack has " + slots.length + ")" };
+	}
+	for (i = 0; i < slots.length; i++) if (slots[i].name === s) return slots[i];
+	var lower = [];
+	for (i = 0; i < slots.length; i++) if (slots[i].name && slots[i].name.toLowerCase() === s.toLowerCase()) lower.push(slots[i]);
+	if (lower.length === 1) return lower[0];
+	var root = context.functions ? context.functions.root : null;
+	var env = root ? root.environment : null;
+	var con = mtoFn(env, "find") ? env.find("MixerConsole") : null;
+	var list = mtoFn(con, "getChannelList") ? con.getChannelList(1) : null;
+	var keys = [];
+	if (list && mtoFn(list, "getChannel")) {
+		for (i = 0; i < list.numChannels; i++) {
+			var c = list.getChannel(i);
+			if (c && c.channelType === "AudioSynth" && c.label === s && typeof c.name === "string" && /^Channel\d+$/.test(c.name)) keys.push("Inst" + c.name.slice(7));
+		}
+	}
+	if (keys.length === 1) for (i = 0; i < slots.length; i++) if (slots[i].key === keys[0]) return slots[i];
+	if (keys.length > 1) return { error: "instrument channel name is ambiguous: " + s };
+	var names = [];
+	for (i = 0; i < slots.length; i++) names.push(slots[i].number + " " + slots[i].name);
+	return { error: "no instrument named " + s + (names.length ? " (the rack: " + names.join(", ") + ")" : " (the rack is empty)") };
+}
+
+// { track, instrument, port }: make an instrument track play another instrument
+// already in the rack (by rack number, instance name or audio channel label), on
+// its instrument input `port` (0, the first, by default).
+mtoOps.setInstrument = function (context, op) {
+	var t = mtoTrack(context, op.track);
+	if (t.error) return t;
+	if (t.track.mediaType !== "Music") return { error: op.track + " is not an instrument track" };
+	if (op.instrument === undefined || op.instrument === null || String(op.instrument) === "") return { error: "instrument: a rack number, instrument name or instrument channel name" };
+	var root = context.functions ? context.functions.root : null;
+	var synths = root && root.environment && mtoFn(root.environment, "find") ? root.environment.find("Synths") : null;
+	var parts = mtoFn(root, "createFunctions") ? root.createFunctions("MusicPartFunctions") : null;
+	if (!synths || !mtoFn(parts, "connectTrackWithInstrument")) return { error: "instruments cannot be connected here" };
+	var slot = mtoPickSlot(context, mtoSynthSlots(synths), op.instrument);
+	if (slot.error) return slot;
+	var port = typeof op.port === "number" && op.port >= 0 ? Math.floor(op.port) : 0;
+	var ok = parts.connectTrackWithInstrument(t.track, slot.slot, port, false);
+	return { track: op.track, instrument: slot.name, number: slot.number, port: port, connected: !!ok };
 };
 
 // ---- track order ------------------------------------------------------------------
@@ -386,6 +463,113 @@ mtoOps.selectEvent = function (context, op) {
 	sf.selectExclusive = true;
 	sf.select(pick.event);
 	return { selected: mtoEventInfo(pick.event, pick.number) };
+};
+
+// Which of a track's events (time order) a filter picks: events is a list of
+// numbers and names (a name must match exactly one event, so a repeated take
+// name cannot delete more than was meant), and from/to (seconds) keep events
+// that START in [from, to). Both given: an event must pass both. Returns
+// { picked: [{ event, number }] } or { error }.
+function mtoFilterEvents(list, op) {
+	var hasList = op.events && typeof op.events.length === "number";
+	var hasRange = typeof op.from === "number" || typeof op.to === "number";
+	if (!hasList && !hasRange) return { error: "a filter is required: events (numbers or names) and/or from/to (seconds)" };
+	var want = null;
+	if (hasList) {
+		if (!op.events.length) return { error: "events is empty" };
+		want = {};
+		for (var i = 0; i < op.events.length; i++) {
+			var w = op.events[i];
+			if (typeof w === "string") {
+				var hits = [];
+				for (var j = 0; j < list.length; j++) if (list[j].name === w) hits.push(j + 1);
+				if (!hits.length) return { error: "no event named " + w };
+				if (hits.length > 1) return { error: "event name " + w + " matches events " + hits.join(", ") + "; give the number" };
+				want[hits[0]] = true;
+			} else {
+				var p = mtoPickEvent(list, w, "event");
+				if (p.error) return p;
+				want[p.number] = true;
+			}
+		}
+	}
+	var from = typeof op.from === "number" ? op.from : -Infinity;
+	var to = typeof op.to === "number" ? op.to : Infinity;
+	if (!(to > from)) return { error: "to must be after from" };
+	var picked = [];
+	for (var k = 0; k < list.length; k++) {
+		var s = mtoEventStart(list[k]);
+		if (want && !want[k + 1]) continue;
+		if (s < from - 0.0005 || s >= to - 0.0005) continue;
+		picked.push({ event: list[k], number: k + 1 });
+	}
+	if (!picked.length) return { error: "no event on the track matches the filter" };
+	return { picked: picked };
+}
+
+// { track, events?: [number | name], from?, to? }: select exactly the events the
+// filter picks (and nothing else), so Event/Mute Events, Edit/Delete, trims and
+// splits act on those alone.
+mtoOps.selectEvents = function (context, op) {
+	var f = context.functions, e = context.editor;
+	var t = mtoTrack(context, op.track);
+	if (t.error) return t;
+	var r = mtoFilterEvents(mtoEvents(t.track), op);
+	if (r.error) return r;
+	var sf = mtoFn(e, "createSelectFunctions") ? e.createSelectFunctions(f) : null;
+	if (!mtoFn(sf, "select")) return { error: "selecting events is not available" };
+	var out = [];
+	for (var i = 0; i < r.picked.length; i++) {
+		sf.selectExclusive = i === 0;
+		sf.select(r.picked[i].event);
+		out.push(mtoEventInfo(r.picked[i].event, r.picked[i].number));
+	}
+	return { selected: out };
+};
+
+// { track, events?, from?, to?, gainDb? | addGainDb? }: event gain (AudioFunctions
+// .modifyVolume, which adds dB) on every audio event the filter picks, or on all
+// of the track's events without one. gainDb sets each event to that gain; addGainDb
+// adds to whatever each has. One task, so one undo step. Instrument parts have no
+// volume curve and are skipped (listed in skipped), not an error unless nothing is left.
+mtoOps.gainEvents = function (context, op) {
+	var f = context.functions;
+	var root = f ? f.root : null;
+	var setting = typeof op.gainDb === "number", adding = typeof op.addGainDb === "number";
+	if (setting === adding) return { error: "give one of gainDb or addGainDb" };
+	var t = mtoTrack(context, op.track);
+	if (t.error) return t;
+	var list = mtoEvents(t.track);
+	var filtered = (op.events && typeof op.events.length === "number") || typeof op.from === "number" || typeof op.to === "number";
+	var picked;
+	if (filtered) {
+		var r = mtoFilterEvents(list, op);
+		if (r.error) return r;
+		picked = r.picked;
+	} else {
+		if (!list.length) return { error: "track " + op.track + " has no events" };
+		picked = [];
+		for (var i = 0; i < list.length; i++) picked.push({ event: list[i], number: i + 1 });
+	}
+	var audioPicked = [], skipped = [];
+	for (var j = 0; j < picked.length; j++) {
+		if (picked[j].event.volumeCurve) audioPicked.push(picked[j]);
+		else skipped.push(picked[j].number);
+	}
+	if (!audioPicked.length) return { error: "gain is for audio events; none of the picked events is audio" };
+	var audio = mtoFn(root, "createFunctions") ? root.createFunctions("AudioFunctions") : null;
+	if (!mtoFn(audio, "modifyVolume")) return { error: "event gain is not available" };
+	var changed = [];
+	audio.executeImmediately = true;
+	for (var k = 0; k < audioPicked.length; k++) {
+		var ev = audioPicked[k].event, n = audioPicked[k].number;
+		var before = mtoLevelDb(ev);
+		var delta = adding ? op.addGainDb : op.gainDb - (before || 0);
+		if (delta) audio.modifyVolume(ev, delta);
+		changed.push({ number: n, name: typeof ev.name === "string" ? ev.name : "", beforeDb: before, afterDb: mtoLevelDb(ev) });
+	}
+	audio.executeImmediately = false;
+	return { track: op.track, changed: changed, skipped: skipped };
 };
 
 // { track }: make it the focus track, where Edit/Paste puts the clipboard (the

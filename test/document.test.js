@@ -44,6 +44,41 @@ test('tracks: name filter, events off, max events', () => {
   assert.deepEqual([keys.eventCount, keys.events.length], [2, 1]);
 });
 
+// The 2026-12-05 wiring: Keys sent its notes to the Bass's Mai Tai, so it played
+// through the Bass channel. The parameter strings are as 5.5.2 shows them.
+test('tracks: each instrument track names the instrument it plays, its preset and channel; a shared one is visible', () => {
+  const { ask } = setup({
+    synths: [{ name: 'Impact', preset: 'Kit' }, { name: 'Mai Tai', preset: 'Fat Bass*' }, { name: 'Mai Tai 2', preset: 'Soft Keys' }],
+    tracks: [
+      { name: 'Drums', mediaType: 'Music', instrument: { port: 'Sampler Input - 1 - Impact', output: 'Drums' } },
+      { name: 'Bass', mediaType: 'Music', instrument: { port: 'Synth Input - 2 - Mai Tai', output: 'Bass' } },
+      { name: 'Keys', mediaType: 'Music', instrument: { port: 'Synth Input - 2 - Mai Tai', output: 'Bass' } },
+      { name: 'Idle', mediaType: 'Music' },
+      { name: 'Vox' },
+    ],
+  });
+  const r = plain(ask('tracks', { events: false }).result);
+  const by = Object.fromEntries(r.map((t) => [t.name, t]));
+  assert.deepEqual(by.Drums.instrument, { name: 'Impact', number: 1, preset: 'Kit', presetEdited: false, channel: 'Drums', input: 'Sampler Input' });
+  assert.deepEqual(by.Bass.instrument, { name: 'Mai Tai', number: 2, preset: 'Fat Bass', presetEdited: true, channel: 'Bass', input: 'Synth Input', sharedWith: ['Keys'] });
+  assert.deepEqual([by.Keys.instrument.name, by.Keys.instrument.channel, by.Keys.instrument.sharedWith], ['Mai Tai', 'Bass', ['Bass']]);
+  assert.equal(by.Idle.instrument, null, 'an instrument track connected to nothing');
+  assert.equal('instrument' in by.Vox, false, 'audio tracks have no instrument field');
+});
+
+test('tracks: rack numbers count the slots present, and an unparsed port is still named', () => {
+  const { ask } = setup({
+    synths: [{ name: 'Presence', preset: 'Piano', key: 'Inst01' }, { name: 'Mai Tai 4', preset: 'Lead', key: 'Inst03' }],
+    tracks: [
+      { name: 'Lead', mediaType: 'Music', instrument: { port: 'Synth Input - 2 - Mai Tai 4', output: 'Lead' } },
+      { name: 'Ext', mediaType: 'Music', instrument: { port: 'Some Device', output: '' } },
+    ],
+  });
+  const [lead, ext] = plain(ask('tracks', { events: false }).result);
+  assert.deepEqual([lead.instrument.number, lead.instrument.preset], [2, 'Lead']);
+  assert.deepEqual(ext.instrument, { name: 'Some Device', number: null, preset: null, presetEdited: null, channel: null, input: null });
+});
+
 test('selectTrack: exclusive by default, additive on request, errors for unknown/ambiguous', () => {
   const { ask } = setup({ tracks: [{ name: 'Gtr' }, { name: 'Gtr' }, { name: 'Vox' }, { name: 'Bass' }] });
   assert.deepEqual(plain(ask('selectTrack', { name: 'Vox' }).result), { selected: ['Vox'] });
