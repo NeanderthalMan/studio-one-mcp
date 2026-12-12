@@ -26,6 +26,8 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `song_load_sounds` | Load sounds into a closed song's instrument tracks: see [Loading sounds](#loading-sounds). |
 | `song_mixer` | A saved song's mixer: every channel, where its output goes, and its sends with levels in dB. |
 | `song_mix_edit` | Route channels and add sends to existing buses or FX channels in a closed song: see [Editing the song file](#editing-the-song-file). |
+| `song_chords` | A saved song's chord track and key signatures; with `analyze`, the key and chords estimated from its notes: see [The chord track](#the-chord-track). |
+| `song_chord_edit` | Write the chord track of a closed song: chords by name and bar, the estimate from the notes, or clear it. |
 | `live_status` | Whether the bridge is reachable. Needs a song open. If not, it says why. |
 | `live_song` | The open song as it is right now, unsaved changes included: title, file path, transport (playing, recording, loop, position, tempo, loop range, precount, preroll), track count, selected tracks. |
 | `live_tracks` | Tracks with media type, colour, mixer channel, number of takes, selection, and events (name, start, end, length in seconds, muted). Each instrument track also says which **instrument** it plays: the instance (`"Mai Tai 2"`), its rack number and preset, and the label of that instrument's audio channel, which is where the track actually sounds. Tracks playing the same instance name each other (`sharedWith`), so a track wired to another track's instrument shows up. |
@@ -47,7 +49,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_add_send` | Add an effect send: Studio One makes a new FX channel with the plug-in and a send to it (a reverb or delay send). Sending to an existing bus is not reachable from scripts (use `live_reload_song` with `sends`), and this is not reliably undone. |
 | `live_add_instrument_track` | Add an instrument track with a new instance of an instrument by name (Mai Tai, Presence…). One undo removes both. |
 | `live_load_sounds` | Load a preset into an instrument track (or copy an Impact kit from another song), changing a silent Presence into a Mai Tai on the way if asked. Saves, closes and reopens the song: see [Loading sounds](#loading-sounds). |
-| `live_reload_song` | Close and reopen the open song safely, optionally routing channels, adding sends to existing buses or FX channels and loading sounds in between: see [Editing the song file](#editing-the-song-file). |
+| `live_reload_song` | Close and reopen the open song safely, optionally routing channels, adding sends to existing buses or FX channels, loading sounds and writing the chord track in between: see [Editing the song file](#editing-the-song-file). |
 | `live_io` / `live_set_io` | A song's Audio I/O Setup (Song Setup): each song input and output with the device ports it uses and the device's input and output counts, with warnings for unmapped inputs and ports past the device's count. Map them: copy every mapping from another device the song was used with, map Channel 1..N to device inputs 1..N, set single inputs or outputs, or set the main out pair. Scripts cannot reach this, so both work on the saved song (`Devices/audioiomanager.xml`): for the open song, `live_set_io` saves, closes, edits and reopens it like `live_reload_song`. Either takes `song` for a song on disk. |
 | `live_inserts` / `live_bypass_insert` | Plug-ins on each channel (slot, name, bypassed), and bypass one slot or the whole rack. |
 | `live_sends` / `live_set_send` | Each channel's sends (destination name, level 0..1 and in dB, mute), and set a level or mute. |
@@ -230,9 +232,21 @@ A track that is silent may also just be muted; check `live_channels` first. A fu
 
 Some changes have no script call, so they are made in the saved `.song`: sounds (above), a channel's output (`routes`), and a send to a bus or FX channel that already exists (`sends`, in dB, silent by default; a send that is already there has its level set). `song_mixer` lists the channels by label. A label that two channels share, a target that is not a bus, FX channel or output (`"main"` is the main out), or an edit that would make a loop is refused before anything is written.
 
-For a closed song use `song_mix_edit` / `song_load_sounds`. For the open one, `live_reload_song` does the whole pass: it stops the transport, saves if there is anything to save, checks every edit against the saved file, keeps it as `<song> before-edit.song.bak`, closes the song, writes the file, opens it again and waits for it. With nothing to change it just reloads the song from disk.
+The chord track is edited the same way: see [The chord track](#the-chord-track).
+
+For a closed song use `song_mix_edit` / `song_load_sounds` / `song_chord_edit`. For the open one, `live_reload_song` does the whole pass: it stops the transport, saves if there is anything to save, checks every edit against the saved file, keeps it as `<song> before-edit.song.bak`, closes the song, writes the file, opens it again and waits for it. With nothing to change it just reloads the song from disk.
 
 **Closing a song from a script.** Run inside a bridge call, File/Close tears down the script that is running it, and Studio One 5.5.2 crashed (EXC_BAD_ACCESS in `jsengine`) doing exactly that right after a save. The bridge now hands song-closing commands to Studio One's `deferCommand`, which runs them after the call has returned. A Studio One still running an older bridge is refused rather than crashed: run `npm run install-device` and restart Studio One.
+
+### The chord track
+
+`song_read` and `song_chords` read a saved song's chord track (each chord with its bar, beat, seconds and length) and its key signatures. `song_chords` with `analyze` also estimates the key and one chord per bar, or per half bar, from the instrument notes. Drum tracks are left out by name ("Kick", "5 Snare 1", "Hihat"…), or you can name the tracks to use.
+
+`song_chord_edit` writes the chord track of a closed song and keeps the old file as `<song> before-chords.song.bak`. `live_reload_song` does the same for the open song with `chords` or `chords_from_notes`. Give chords by name and position (`{ "chord": "Am7", "at": "5.3" }`; each runs to the next one, and the last to the end of its bar), or `from_notes` to write the estimate, or `clear`. Chord roots are spelled in the song's key: Bb, not A#, in C minor. Slash chords are read but not written yet.
+
+Studio One 5.5 writes no chord track into a song until one is used, so the file needs one first: open it with View > Open Chord Track, add any chord, and save. The tool says so when it is missing.
+
+The format and the estimation are ported from [studio-one-file](https://github.com/halkawasemi/studio-one-file) by halkawasemi (MIT), with the author's blessing ([#5](https://github.com/NeanderthalMan/studio-one-mcp/issues/5)): `ChordEvent` start and length are beats; `root` is a circle-of-fifths index (pitch class = 7 × root mod 12, so -2 is Bb), the same index `KeySignatureMap` uses; `intervals` holds 12 slots from the root, with `FF` marking a chord tone; `type` is 0 for the major family, 1 minor, 4 sus2 and 5 sus4. The key is estimated with Krumhansl–Schmuckler profiles.
 
 ### Watching for changes
 
@@ -275,11 +289,14 @@ These were verified on songs saved by Studio One 5.5.2:
 - A track's takes are `Layers`, and `MediaTrack@activeLayer` picks the one that plays.
 - Tracks link to mixer channels through `UID x:id="channelID"`, which matches the channel's `uniqueID`.
 - Insert slots are the unnamed `<Attributes name="FXnn">` children of `Inserts`. Siblings with an `x:id` (`Presets`, `Combinator`) are rack state.
+- `KeySignatureMap` holds `<Attributes root="0" scale="" start="0"/>` in a song whose key was never set. `root` is the number of sharps (negative for flats), and `scale` is empty until a key is chosen.
+- There is no `ChordTrack` element until the chord track is used. Its format is under [The chord track](#the-chord-track).
 
 ## Prior art
 
 - [tiwadara/StudioOneMcp](https://github.com/tiwadara/StudioOneMcp) drives Studio One through MIDI, Mackie Control and UI automation. It is write-only.
 - [Alari81/studio-control](https://github.com/Alari81/studio-control) proved the file-mailbox device pattern on Studio Pro 8. It uses a different, noncommercial license, and no code from it is included here.
+- [halkawasemi/studio-one-file](https://github.com/halkawasemi/studio-one-file) reads and edits `.song` files directly. Its chord-track format and key and chord estimation are ported into `src/chords.js` under its MIT license, copyright (c) 2026 halkawasemi, with the author's permission.
 - [CSources/Studio-Pro-Scripting-API-Reference](https://github.com/CSources/Studio-Pro-Scripting-API-Reference) is a community reference for the scripting API.
 
 Studio One is a trademark of PreSonus Audio Electronics / Fender. This project is not affiliated with either.

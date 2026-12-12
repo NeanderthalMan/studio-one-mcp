@@ -18,6 +18,7 @@ import { pluginParamNames } from './plugins.js';
 import { instrumentParams, setInstrumentParam } from './instrumentparams.js';
 import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets, loadSounds } from './instruments.js';
 import { songMixer, mixEdit, fileMixEdit } from './mixfile.js';
+import { songChords, chordEdit, fileChordEdit, QUALITIES } from './chordfile.js';
 import { songIo, ioEdit, fileIoEdit } from './audioio.js';
 import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
@@ -61,7 +62,7 @@ server.tool(
 
 server.tool(
   'song_read',
-  "Read a Studio One song from its .song file: tempo, time signature, markers, arranger sections, tracks with takes/clips (bar, beat and seconds) and instrument notes, mixer channels with volume/pan/mute/solo, automation mode and plug-in inserts (with each plug-in's saved settings in its own units, for PreSonus plug-ins), automation envelopes that have points, the song notes and channel notes, and media files. Reflects the last save, not unsaved edits. Notes, settings and envelope points are in detail=full.",
+  "Read a Studio One song from its .song file: tempo, time signature, key signatures, markers, arranger sections, the chord track, tracks with takes/clips (bar, beat and seconds) and instrument notes, mixer channels with volume/pan/mute/solo, automation mode and plug-in inserts (with each plug-in's saved settings in its own units, for PreSonus plug-ins), automation envelopes that have points, the song notes and channel notes, and media files. Reflects the last save, not unsaved edits. Notes, settings and envelope points are in detail=full.",
   {
     song: z.string().describe('Song title, part of one (newest match wins), or absolute path to a .song file'),
     detail: z.enum(['summary', 'full']).optional().describe('summary (default): one line per track. full: every take and clip.'),
@@ -554,18 +555,68 @@ server.tool(
   guard(({ song, routes, sends }) => fileMixEdit(resolveSong(song).path, { routes, sends })),
 );
 
+const CHORDS = z
+  .array(
+    z.object({
+      chord: z.string().describe('Chord name like "Am7", "Bbmaj7", "F#m7b5", "Csus4"'),
+      at: TIME.describe('Where it starts: bars like "5" or "5.3" (bar 5, beat 3), or seconds'),
+      until: TIME.optional().describe('Where it ends (default: where the next chord starts; the last chord runs to the end of its bar)'),
+    }),
+  )
+  .describe(`The chords, replacing everything on the chord track. Qualities: ${QUALITIES.join(', ')}. Slash chords are not written yet.`);
+const CHORD_HELP =
+  "Writes the song's chord track (Song/song.xml), replacing what is on it: give chords, or from_notes to fill it with the chords song_chords analyze estimates from the notes (one per bar, or half bar), or clear. The song needs a chord track in its file: in Studio One, View > Open Chord Track, add any chord and save once (Studio One 5.5 writes none until then). Chord roots are spelled in the song's key. ";
+
+server.tool(
+  'song_chords',
+  "A saved song's chord track (each chord with bar, beat, seconds and length) and key signatures. With analyze, also estimates the key and one chord per bar (or half bar) from the instrument notes, drum tracks left out (or only `tracks`); song_chord_edit from_notes writes that estimate onto the chord track. Reflects the last save.",
+  {
+    song: z.string().describe('Song title or .song path'),
+    analyze: z.boolean().optional().describe('Also estimate key and chords from the notes'),
+    tracks: z.array(z.string()).optional().describe('With analyze: only tracks whose name contains one of these (default: every instrument track but drums)'),
+    half_bars: z.boolean().optional().describe('With analyze: one chord per half bar instead of per bar'),
+  },
+  guard(({ song, analyze, tracks, half_bars }) => songChords(resolveSong(song).path, { analyze, tracks, half: half_bars })),
+);
+
+server.tool(
+  'song_chord_edit',
+  CHORD_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_reload_song with chords; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-chords.song.bak".',
+  {
+    song: z.string().describe('Song title or .song path'),
+    chords: CHORDS.optional(),
+    from_notes: z.boolean().optional().describe('Fill the chord track from the notes (see song_chords analyze)'),
+    tracks: z.array(z.string()).optional().describe('With from_notes: only tracks whose name contains one of these'),
+    half_bars: z.boolean().optional().describe('With from_notes: a chord per half bar'),
+    clear: z.boolean().optional().describe('Remove every chord'),
+  },
+  guard(({ song, half_bars, ...edits }) => fileChordEdit(resolveSong(song).path, { ...edits, half: half_bars })),
+);
+
 server.tool(
   'live_reload_song',
   "The safe way to close and reopen the song open in Studio One, optionally changing it in between: stops the transport, saves (when there is anything to save), closes the song through the bridge (deferred: File/Close run from a script crashed Studio One), applies routes, sends and sounds to the saved file, opens it again and waits for it (about 10-30 s). " +
-    MIX_HELP + 'sounds as in live_load_sounds. Everything is checked against the saved file before the song is closed; the old file is kept as "<song> before-edit.song.bak". Undo history is lost. With nothing to change it just reloads the song from disk.',
-  { routes: ROUTES.optional(), sends: SENDS.optional(), sounds: SOUNDS.optional() },
-  guard(({ routes = [], sends = [], sounds = [] }) => {
+    MIX_HELP + 'sounds as in live_load_sounds. chords / chords_from_notes write the chord track as song_chord_edit does. Everything is checked against the saved file before the song is closed; the old file is kept as "<song> before-edit.song.bak". Undo history is lost. With nothing to change it just reloads the song from disk.',
+  {
+    routes: ROUTES.optional(),
+    sends: SENDS.optional(),
+    sounds: SOUNDS.optional(),
+    chords: CHORDS.optional(),
+    chords_from_notes: z.boolean().optional().describe('Fill the chord track from the notes, as song_chord_edit from_notes'),
+  },
+  guard(({ routes = [], sends = [], sounds = [], chords = [], chords_from_notes = false }) => {
     const resolveSongPath = (s) => resolveSong(s).path;
-    const edit = routes.length || sends.length || sounds.length
+    const chordEdits = chords.length ? { chords } : chords_from_notes ? { from_notes: true } : null;
+    const edit = routes.length || sends.length || sounds.length || chordEdits
       ? (buf) => {
           const out = {};
           if (sounds.length) ({ buffer: buf, loaded: out.loaded } = loadSounds(buf, sounds, { resolveSongPath }));
           if (routes.length || sends.length) ({ buffer: buf, changes: out.changes } = mixEdit(buf, { routes, sends }));
+          if (chordEdits) {
+            const { buffer, ...report } = chordEdit(buf, chordEdits);
+            buf = buffer;
+            out.chordTrack = report;
+          }
           return { buffer: buf, ...out };
         }
       : null;
