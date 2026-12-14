@@ -19,6 +19,7 @@ import { instrumentParams, setInstrumentParam } from './instrumentparams.js';
 import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets, loadSounds } from './instruments.js';
 import { songMixer, mixEdit, fileMixEdit } from './mixfile.js';
 import { songChords, chordEdit, fileChordEdit, QUALITIES } from './chordfile.js';
+import { songControllers, controllerEdit, fileControllerEdit } from './controllers.js';
 import { songIo, ioEdit, fileIoEdit } from './audioio.js';
 import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
@@ -591,6 +592,73 @@ server.tool(
     clear: z.boolean().optional().describe('Remove every chord'),
   },
   guard(({ song, half_bars, ...edits }) => fileChordEdit(resolveSong(song).path, { ...edits, half: half_bars })),
+);
+
+// ---- MIDI controllers and pitch bend in parts (so-23qmu) ---------------------------
+// Studio One's scripts have no call that creates controller events, so these edit
+// the part's Performances/*.musicx in the saved song (format in controllers.js).
+
+const LANE = z.union([z.number().int().min(0).max(127), z.literal('pitchbend')]).describe('A CC number (1 mod wheel, 7 volume, 11 expression, 64 sustain...) or "pitchbend"');
+const NOTE_PICK = {
+  pitch: z.number().int().min(0).max(127).optional().describe('Only notes of this pitch'),
+  from: TIME.optional().describe('Only notes starting at or after this song position'),
+  to: TIME.optional().describe('Only notes starting before this song position'),
+};
+const PHRASE = {
+  notes: z.enum(['all', 'phrase-start', 'phrase-end']).optional().describe('Which notes: all (default), or only those after (scoop: phrase-start) / before (fall: phrase-end) a gap of at least `gap` beats'),
+  gap: z.number().positive().optional().describe('Beats of silence that make a phrase boundary (default 0.5)'),
+};
+const CURVE = z.enum(['linear', 'exp', 'log', 'scurve']).optional();
+const CONTROLLER_SHAPES = z
+  .array(
+    z.discriminatedUnion('shape', [
+      z.object({ shape: z.literal('ramp'), controller: LANE, from: z.number().describe('Start value: 0-127, or semitones for pitchbend'), to: z.number(), start: TIME, end: TIME, curve: CURVE.describe('linear (default), exp (slow then fast), log, scurve') }).describe('A swell or fade from `from` to `to` between two song positions'),
+      z.object({ shape: z.literal('vibrato'), controller: LANE.optional().describe('1 (mod wheel, default) or "pitchbend"'), min_length: z.number().positive().optional().describe('Only notes at least this many beats long (default 1)'), delay: z.number().min(0).optional().describe('Beats after the note start before it begins (default 0.5)'), rate: z.number().positive().optional().describe('Cycles per beat (default 1.5)'), depth: z.number().positive().optional().describe('CC: peak value 0-127 (default 64); pitchbend: semitones either side (default 0.25)'), fade_in: z.number().min(0).optional().describe('Beats to reach full depth (default 0.5)'), ...NOTE_PICK }).describe('Delayed vibrato on held notes, back to rest at each note end'),
+      z.object({ shape: z.literal('scoop'), semitones: z.number().positive().optional().describe('How far below (default 1)'), beats: z.number().positive().optional().describe('How long the bend up takes (default 0.25)'), curve: CURVE, ...PHRASE, ...NOTE_PICK }).describe('Pitch bend up into each note from below'),
+      z.object({ shape: z.literal('fall'), semitones: z.number().positive().optional().describe('How far down (default 2)'), beats: z.number().positive().optional().describe('How long the fall takes, ending at the note end (default 0.5)'), curve: CURVE, ...PHRASE, ...NOTE_PICK }).describe('Pitch bend down off the end of each note, reset after'),
+      z.object({ shape: z.literal('points'), controller: LANE, points: z.array(z.object({ at: TIME, value: z.number().describe('0-127, or semitones for pitchbend') })).min(1) }).describe('Points as given; Studio One draws straight lines between them'),
+    ]),
+  )
+  .describe('Shapes to write. Each replaces whatever its lane held over the stretch it covers, so running one again does not stack');
+const CONTROLLER_EDIT = {
+  track: z.string().describe('Instrument track name (or a unique part of one)'),
+  part: z.number().int().min(1).optional().describe("Only this part of the track, counted from 1 in time order (default every part)"),
+  bend_range: z.number().positive().max(48).optional().describe("The instrument's pitch bend range in semitones (default 2), to turn semitones into bend values"),
+  shapes: CONTROLLER_SHAPES.optional(),
+  clear: z.array(LANE).optional().describe('Lanes to remove from the part(s) before writing'),
+};
+const CONTROLLER_HELP =
+  'Writes MIDI controller (CC) and pitch bend points into the parts of an instrument track: swells (ramp), delayed vibrato on held notes, scoops into notes and falls off them, or points. Positions are song positions (seconds, or "bar.beat"); values are 0-127, and semitones for pitch bend. Studio One\'s scripts cannot create controller events, so this edits the part in the saved song (Performances/*.musicx); notes and every other lane are kept byte for byte, and the result is read back before it is saved. Parts that share their notes (copies made with Alt-drag shared) change together. ';
+
+server.tool(
+  'song_controllers',
+  "MIDI controller (CC) and pitch bend points in the parts of an instrument track: one lane per controller (cc1, cc11, cc64, pitchbend...), each point at its song position with its value (0-127; semitones for pitch bend, over bend_range). Studio One writes a MIDI step as two points at one beat and draws straight lines between points. Read from the saved song; without `song`, the last save of the song open in Studio One.",
+  {
+    song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'),
+    track: z.string().describe('Instrument track name (or a unique part of one)'),
+    part: z.number().int().min(1).optional().describe('Only this part, counted from 1'),
+    bend_range: z.number().positive().max(48).optional().describe("The instrument's pitch bend range in semitones (default 2)"),
+  },
+  guard(async ({ song, ...opts }) => songControllers(song ? resolveSong(song).path : await openSongPath(), opts)),
+);
+
+server.tool(
+  'song_controller_edit',
+  CONTROLLER_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_edit_controllers; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-controllers.song.bak".',
+  { song: z.string().describe('Song title or .song path'), ...CONTROLLER_EDIT },
+  guard(({ song, ...edits }) => fileControllerEdit(resolveSong(song).path, edits)),
+);
+
+server.tool(
+  'live_edit_controllers',
+  CONTROLLER_HELP + 'For the song open in Studio One: checks the edit against the saved file, then stops the transport, saves, closes the song, writes the part(s) and reopens it, as live_reload_song does (about 10-30 s; undo history is lost; the old file is kept as "<song> before-controllers.song.bak"). With `song` naming a song that is not open, it edits that file on disk like song_controller_edit.',
+  { song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'), ...CONTROLLER_EDIT },
+  guard(async ({ song, ...edits }) => {
+    const target = await ioTarget(song);
+    if (!target.open) return fileControllerEdit(target.path, edits);
+    controllerEdit(readFileSync(target.path), edits, { path: target.path }); // refuse a bad request before anything is saved or closed
+    return liveEditSong(call, (buf) => controllerEdit(buf, edits, { path: target.path }), { backupAs: 'controllers' });
+  }),
 );
 
 server.tool(

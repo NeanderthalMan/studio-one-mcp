@@ -28,6 +28,8 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `song_mix_edit` | Route channels and add sends to existing buses or FX channels in a closed song: see [Editing the song file](#editing-the-song-file). |
 | `song_chords` | A saved song's chord track and key signatures; with `analyze`, the key and chords estimated from its notes: see [The chord track](#the-chord-track). |
 | `song_chord_edit` | Write the chord track of a closed song: chords by name and bar, the estimate from the notes, or clear it. |
+| `song_controllers` | MIDI controller (CC) and pitch bend points in an instrument track's parts, one lane per controller, at song positions. |
+| `song_controller_edit` | Write CC and pitch bend into a closed song's parts: swells, delayed vibrato on held notes, scoops into notes, falls off them, or points. See [Controllers and pitch bend](#controllers-and-pitch-bend). |
 | `live_status` | Whether the bridge is reachable. Needs a song open. If not, it says why. |
 | `live_song` | The open song as it is right now, unsaved changes included: title, file path, transport (playing, recording, loop, position, tempo, loop range, precount, preroll), track count, selected tracks. |
 | `live_tracks` | Tracks with media type, colour, mixer channel, number of takes, selection, and events (name, start, end, length in seconds, muted). Each instrument track also says which **instrument** it plays: the instance (`"Mai Tai 2"`), its rack number and preset, and the label of that instrument's audio channel, which is where the track actually sounds. Tracks playing the same instance name each other (`sharedWith`), so a track wired to another track's instrument shows up. |
@@ -67,6 +69,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_notes` | Notes in an instrument track's parts: pitch (number and name, middle C = C3), velocity 0 to 127, start, end and length in seconds, start in beats. Read-only. |
 | `live_edit_notes` | Edit an instrument track's notes: transpose, set or change velocity, move, change length, quantize (to a grid like `1/16`, `1/8T` or `1/8.`, with a strength), delete (with a filter), add notes. Filters by pitch and beat range. Runs through a small edit-task extension installed with the device, so no dialog opens, and Studio One's own quantize setting is left alone. |
 | `live_create_part` | Make an instrument part (MIDI clip) on an instrument track from a start to an end (seconds or bars), and optionally fill it with notes. Works on an empty track. Note beats count from the start of the part. One undo removes the part and its notes. |
+| `live_edit_controllers` | `song_controller_edit` for the song open in Studio One: it saves, closes, writes the parts and reopens the song, like `live_reload_song`. |
 | `live_add_notes` | Add notes to one part of an instrument track, by number or name, even an empty one. Beats count from the start of that part. Use this instead of `live_edit_notes` add on a track with more than one part, since that adds into the first. |
 | `live_track_edit` | By track name: rename, recolour (`"#rrggbb"`), remove, **move** it before or after another track, **route** its output to a bus or output, move it into a **folder** (creating the folder if asked), **rename its events** (numbered in time order if asked), or set which **instrument** an instrument track plays (one already in the song, by rack number, instance name or audio channel name; the result shows before and after). Rename and colour are not on the undo stack; route and instrument are set back with the "before" value they return; remove, move, folder and event renames undo. Move, route, folder, event renames and instrument run through the **MCP Track Edit** task in the extension. |
 | `live_bounce` | Bounce all events on a track, in place or to a new track (the originals are muted), without dialogs. One undo reverts it; the rendered file stays in the song's Bounces folder. Mixdown and stem export open dialogs, so they are not offered. |
@@ -277,6 +280,28 @@ The unit tests run the real device scripts and the edit task under `node:vm` aga
 File/Save is only checked, never run. Record modes and bouncing are not in the live suite: record modes cannot be read back to restore them, and every bounce leaves a file in the song folder.
 
 Security: anything that can write to the mailbox folder, which means anything running as your user, can drive Studio One through it. With `--allow-eval`, it can also run arbitrary script inside Studio One. Keep the folder local, and leave eval off unless you are exploring.
+
+### Controllers and pitch bend
+
+Studio One's scripts can edit notes but have no call that creates controller events, so `song_controller_edit` and `live_edit_controllers` write them into the part's own file inside the song (`Performances/<track>/<part>(n).musicx`). For the open song, `live_edit_controllers` takes the `live_reload_song` route: save, close, write, reopen. Undo history is lost, and the old file is kept as `<song> before-controllers.song.bak`.
+
+Each shape writes one lane: a CC number (1 mod wheel, 7 volume, 11 expression, 64 sustain…) or `pitchbend`:
+
+- `ramp`: a swell or fade from `from` to `to` between two song positions (`curve` linear, exp, log or scurve).
+- `vibrato`: on every note at least `min_length` beats long, starting `delay` beats in, fading in over `fade_in`, at `rate` cycles a beat, back to rest at the note end. It goes on CC1 by default, or on pitch bend.
+- `scoop`: steps down `semitones` at each note start and bends up to pitch over `beats`.
+- `fall`: bends down `semitones` over the last `beats` of each note, then resets.
+- `points`: the values you give, at the positions you give.
+
+Scoops and falls take `notes: "phrase-start"` / `"phrase-end"` to touch only notes after or before a gap. Every note shape also filters by `pitch` and `from`/`to`. Values are 0–127; pitch bend is in semitones over `bend_range` (the instrument's bend range, default 2). A shape replaces whatever its lane held over the stretch it covers, so running it again does not stack. The notes and every other lane are kept byte for byte, and the part is read back before the song is written.
+
+The format comes from `ccprobe.song` (`test/fixtures/`), which Studio One 5.5.2 saved from a MIDI file with known controller values. The `.musicx` is UBJSON, `{ timeFormat, events: [notes], envelopes: [lanes] }`. A lane looks like `{ identity: "Control/<n>", title, [stepcount], [bipolar], [autoreset], events: [{ start?, value }] }`:
+
+- Pitch bend is `Control/128`.
+- `start` is in clip beats, like the notes, and is left out when it is 0.
+- `value` runs 0–1: a CC value is v/127, and pitch bend is the 14-bit bend divided by 16383, so centre is 0.50003.
+- Studio One draws straight lines between points and writes a MIDI step as two points at one beat.
+- Sustain and pitch bend lanes start with a reset point at beat -0.0005.
 
 ## Format notes (`.song`)
 
