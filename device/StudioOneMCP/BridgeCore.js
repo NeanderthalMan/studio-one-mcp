@@ -131,7 +131,7 @@ class Bridge {
 
     handle(op, args) {
         switch (op) {
-            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong", "instrumentParams", "noteFx", "channelSettings", "songKey", "timeEdit"] };
+            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong", "instrumentParams", "noteFx", "channelSettings", "songKey", "timeEdit", "setSongKey"] };
             case "channels": return this.fromComponent(c => c.channels());
             case "setChannel": return this.fromComponent(c => c.setChannel(args));
             case "command": return this.command(args);
@@ -144,6 +144,7 @@ class Bridge {
             case "notes": return this.notes(args);
             case "editNotes": return this.editNotes(args);
             case "songKey": return this.songKey();
+            case "setSongKey": return this.setSongKey(args);
             case "trackTask": return this.trackTask(args);
             case "plugins": return this.plugins(args);
             case "addPlugin": return this.addPlugin(args);
@@ -794,16 +795,39 @@ class Bridge {
         return { track: args.track, applied: res.applied, errors: res.errors, notesBefore: res.notesBefore, parts: isFail(after) ? null : after.parts };
     }
 
-    // The song key, read only: the transport's KeySignature display (so-97c.3).
-    // Its parameters on 5.5.2: root, scale (0 none, 1 Major, 2 Minor), list
-    // (26 = "-", no key) and name (the key as text, A-flat with a flat sign). live_edit_notes' scale op uses it.
-    songKey() {
+    // The song key: the transport's KeySignature display (so-97c.3). Its
+    // parameters on 5.5.2: root, scale (0 none, 1 Major, 2 Minor), list (0..26,
+    // 26 = "-", no key) and name (the key as text, A-flat with a flat sign).
+    // live_key and live_edit_notes' scale op use it.
+    keySignature() {
         const tp = this.transportPanel();
         if (!tp) return fail("no song open");
         const ks = has(tp, "find", "function") ? tp.find("KeySignature") : null;
         if (!ks || !has(ks, "findParameter", "function")) return fail("no key signature in this Studio One's transport");
+        return ks;
+    }
+
+    songKey() {
+        const ks = this.keySignature();
+        if (isFail(ks)) return ks;
         const view = n => { const p = ks.findParameter(n); return p ? { value: p.value, text: String(p.string) } : null; };
         return { root: view("root"), scale: view("scale"), list: view("list"), name: view("name") };
+    }
+
+    // { list }: choose that entry of the key list (setValue(2, true) set A-flat
+    // major on 5.5.2, one undo step). Which entry is which key is the MCP
+    // server's business (src/key.js); this only sets it and reads it back.
+    setSongKey(args) {
+        const ks = this.keySignature();
+        if (isFail(ks)) return ks;
+        const p = ks.findParameter("list");
+        if (!p || !has(p, "setValue", "function")) return fail("the key list cannot be set from a script");
+        const min = typeof p.min === "number" ? p.min : 0;
+        const max = typeof p.max === "number" ? p.max : 26;
+        if (typeof args.list !== "number" || Math.floor(args.list) !== args.list || args.list < min || args.list > max) return fail("list must be a whole number from " + min + " to " + max);
+        const before = this.songKey();
+        p.setValue(args.list, true);
+        return { before: before, after: this.songKey() };
     }
 
     selectTrack(args) {
