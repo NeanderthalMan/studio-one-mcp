@@ -261,6 +261,21 @@ Studio One 5.5.2 can also notify scripts of changes (`Host.Signals.advise`), and
 
 Changing a mixer parameter and setting it back (volume, monitor, a plug-in parameter, automation mode) is recorded as one undo step that changes nothing, and it is recorded late, on top of edits made after it. So an Undo right after such a change can remove that invisible step instead of the edit you just made. Check the song after undoing, and undo again until your edit is gone. The live tests do exactly that, and they stop and redo if an undo changes the song's track or channel count unexpectedly.
 
+A script error is worse than a failed call: an uncaught error in `live_eval` code (even a misspelt global) makes Studio One show a modal "Scripting Error" dialog, and every command is disabled until someone clicks OK. Test `typeof x` before using anything you are not sure exists.
+
+### What scripts cannot reach
+
+Every Studio One 5.5 feature was surveyed for a script route in December 2026 (the findings are on the project's beads). These have none, so the server does not offer them:
+
+- **Export.** Song > Export Mixdown and Export Stems always open their dialog. Commands that can skip a dialog declare arguments (Bounce Selection takes `Snap`, Insert Time Signature takes `Bar`, `Numerator`, `Denominator`); these declare none, so there is nothing to pass in its place, and a saved macro calls them the same way. `live_bounce` is the nearest thing to a stem: it renders a track's events with their inserts, but not faders, sends or the main bus.
+- **Importing files.** Song > Import File has no arguments either. Audio goes in by adding the clip and event to the saved song and reopening it; MIDI files can be read in Node and written with the note tools.
+- **Song Setup.** File > Document Setup always opens its dialog, and the `SongSetup` object scripts can see is that dialog's model, holding defaults until it opens. Metadata, timecode and start/end are changed in the saved file instead. The sample rate is not offered, because Studio One converts the media only in the dialog.
+- **Audio to MIDI** (chords, melody, groove from audio) is drag and drop only, and Melodyne's notes live in Celemony's binary ARA data, which scripts cannot read.
+- **Freeze.** In 5.5 it is Transform to Rendered Audio, which takes no arguments and asks for its options in a dialog; `live_bounce` is the substitute. **Track presets** do not exist before Studio One 6.
+- **Automation points.** No script call adds or moves an envelope point (Studio One's own tools need a mouse event). Automation is written by playing the range in Write mode, as `live_write_automation` does, or in the saved envelope files.
+- **Smaller gaps:** the chord track of the open song (use `song_chord_edit` or `live_reload_song`), CC and pitch bend in the open song, pattern steps, applying a pitch-name set, Strip Silence's threshold, gain-envelope points, the parameters of Event FX plug-ins, sidechain sources, a send's destination, cue mix levels, and a shuffle edit mode (5.5 has ripple only).
+- **Professional-only features** on an install that is not Professional: the Project page (mastering, album sequencing, DDP and CD export), the Show page, Scratch Pads, the video track, Import Song Data, Pipeline XT and the Arpeggiator, Chorder and Repeater Note FX. Their commands are not registered (`findCommand` returns null) and their menu items sit behind `<?defined project|show|scratchpad|video?>` in Studio One's `menubar.xml`. Surveying them needs a Professional install.
+
 ## Testing
 
 ```sh
