@@ -317,6 +317,63 @@ These were verified on songs saved by Studio One 5.5.2:
 - `KeySignatureMap` holds `<Attributes root="0" scale="" start="0"/>` in a song whose key was never set. `root` is the number of sharps (negative for flats), and `scale` is empty until a key is chosen.
 - There is no `ChordTrack` element until the chord track is used. Its format is under [The chord track](#the-chord-track).
 
+## What scripts cannot reach (Studio One 5.5)
+
+Each feature area was surveyed on Studio One 5.5.2 (December 2026) in this order: a call from the control-surface script (the bridge), a call from an edit task in the extension, then a `.song` edit plus `live_reload_song`. The items below matched none of these, so there is no tool for them. The bead id is the tracker issue that holds the evidence.
+
+A command with no declared arguments (`findCommand(...).arguments` is empty) always opens its dialog, so "opens a dialog" below means there are no values to pass instead. Some items are marked as needing a saved sample song. For those, no song on the Mac had the feature, so the `.song` format is unknown and may turn out to be writable.
+
+### Not reachable at all
+
+| Item | Why | Bead |
+|---|---|---|
+| Audio to MIDI (chords, melody, groove from audio) | Only a drag-and-drop gesture. No command, edit task, script function or `.song` element runs detection. | so-qh6.12 |
+| Track presets | Studio One 5.5 has none. They arrived in Studio One 6. | so-1jo.3 |
+| Freeze and unfreeze tracks | Transform to Rendered Audio takes no arguments and gets its options from a dialog. A `.song` edit cannot render audio. `live_bounce` is the nearest route. | so-1jo.4 |
+| Pipeline XT hardware inserts | Pipeline Mono and Stereo are not in this install's plug-in list (edition). | so-d4c.9 |
+| Arpeggiator, Chorder, Repeater (Note FX) | `addNoteFX` returns null and the Note FX menu lists only Input Filter. The bundle is installed, so an edition or licence gate looks likely. | so-i6d |
+| Video track | Professional only. This install has no Video commands, and `ActiveDocument/Video` is null. | so-ciz.6 |
+| Scratch Pads | Professional only. The commands are absent at runtime. | so-ciz.5 |
+| Project page (mastering, album sequencing, DDP) | Professional only. New Project, Make DDP Image and Switch To Project are absent. | so-tzz.2 |
+| Show page (setlists, players) | Professional only. New Show, Setlist, Player and Switch To Show are absent. | so-tzz.3 |
+| Import Song Data | Professional only. The command is absent. | so-ooa.2 |
+
+The Professional-only items were never probed on a Professional install, so whether a script could reach them there is unknown.
+
+### Parts of partly reachable features
+
+| Item | Why | Bead |
+|---|---|---|
+| Melodyne pitch data (notes, pitches) | Scripts get no ARA host interface. The `.song` keeps it in Celemony's opaque binary `ARA/ModelData/aramodel.dat`. Applying and removing Melodyne do work. | so-qh6.8 |
+| Strip Silence threshold and settings | The command takes no arguments. Its settings live in the Strip Silence panel, which scripts cannot reach, so it runs with the panel's last settings. | so-qh6.4 |
+| Gain-envelope points on audio events | Points are added only through the editor model with a mouse event. No function or event member exposes them. Toggling, bypassing and resetting work. The `.song` format needs a saved sample song. | so-qh6.5 |
+| Event FX parameters, and removing one Event FX | An event's FX chain sits under no mixer channel, so no script path reaches its plug-ins. There is no remove function either. Adding, rendering and restoring work, and a preset chosen at insert time is how to set it. | so-qh6.7 |
+| Shuffle edit mode | Studio One 5.5 has no shuffle command or parameter. Ripple and No Overlap exist. | so-qh6.10 |
+| Envelope points, live (create, read, move, thin) | `EnvelopeFunctions.createEvent` makes no point type. The editor's envelope calls need a mouse hit, and `track.envelopes` exposes only `isEmpty()`. Writing in Write mode (`live_write_automation`) and `.song` edits remain. | so-hhn.2, so-hhn.3 |
+| Export Mixdown and Export Stems | Neither command declares arguments, so both always open their dialogs. `live_bounce` writes per-track files, but they carry no master-bus processing. | so-ooa.4 |
+| Studio One's own MIDI file import and export | Import File and Export Selection open dialogs, and no Export MIDI File command exists. MIDI files are converted in Node and go through the note tools instead. | so-ooa.3 |
+| Importing an audio file live | Import File opens a file dialog, and no script function takes a file. A `.song` edit plus reload is the route. | so-ooa.2 |
+| Audio buffer size | It is stored only in `AudioEngine.settings`, which Studio One rewrites itself while running. There is no live object, so it is set only in Options. | so-ciz.7 |
+| Changing the audio device live | There is no audio-device object for scripts, so the device can only be read from `AudioEngine.settings`. Editing that file with Studio One closed has not been verified. | so-d4c.10 |
+| Changing the song's sample rate | The Song Setup dialog also converts the song's media. Editing the file would leave the media at the old rate. | so-ciz.3 |
+| Control Link and MIDI learn, unattended | Assign Current Parameter binds the last control a person moved. The format of a mapping in `surfacemanager.xml` needs a saved sample song. | so-ciz.7 |
+| New Song through Studio One | File/New Song takes no arguments and opens its dialog. The route is copying a template's zipped song and opening it. | so-ciz.2 |
+| Switching between open songs | DocumentManager has no document list and no setter. Reopening the song's path brings it forward. | so-ciz.2 |
+| Live media pool, and Remove Unused Files | The live MediaPool object has no parameters. Remove Unused Files deletes files and may ask for confirmation, so it is not safe unattended. Clean-up goes through the saved pool. | so-ciz.4 |
+| Pattern steps, length and variations | There are no pattern functions, and the Pattern commands work only while the editor has focus. Converting between part and pattern works. The `.song` format needs a saved sample song. | so-97c.4 |
+| Applying a pitch-name set to a track | `loadFromFile` fills only a detached list. Reading a track's names works. The `.song` format needs a saved sample song. | so-97c.6 |
+| Chord events, live | There is no live route. They go through `song_chord_edit` plus `live_reload_song`. Key and scale are reachable live. | so-97c.3 |
+| Controller and pitch-bend events, live | No call creates controller events. They go through the part's `.musicx` file (see [Controllers and pitch bend](#controllers-and-pitch-bend)). | so-23qmu |
+| Loading a preset into an existing plug-in, and storing a preset | The Presets commands open file or store dialogs, and there is no method that takes a preset. Loading as a new instance works, and `live_plugin_snapshot` stands in for storing. | so-9jm.2 |
+| Building a Multi Instrument, and storing an FX chain | The combinator function sets return null, and Store FX Chain opens a dialog. Listing and loading both work. | so-9jm.3 |
+| Channel presets | Studio One's channel-preset commands open dialogs. The Fat Channel is reachable through the plug-in tools. | so-d4c.8 |
+| Sidechain source | Enabling a plug-in's sidechain works, but no script-visible port can be connected to it. The `.song` format needs a saved sample song. | so-d4c.3 |
+| Cue mixes and the listen bus, live | No parameter or command enables a cue mix or sets a cue level. The `.song` slot format needs a saved sample song. | so-d4c.7 |
+| A live send to an existing bus, without reopening | MixerEditFunctions has no addSend or send target, and the send slot has no destination parameter. `live_reload_song` with `sends` is the route. | so-1rqwl |
+| Track timebase and play mode, live | Both can be read but not set: assigning `timeFormat` is ignored, and no set call exists. The `.song` route needs a saved sample song. Delay and layers work live. | so-1jo.2 |
+| Creating an edit group | Group Selected Tracks opens a name dialog. Suspending works live. The `.song` format needs a saved sample song. | so-1jo.5 |
+| Removing a Note FX | No script call removes one. Undo removes a fresh insert. | so-i6d |
+
 ## Prior art
 
 - [tiwadara/StudioOneMcp](https://github.com/tiwadara/StudioOneMcp) drives Studio One through MIDI, Mackie Control and UI automation. It is write-only.
