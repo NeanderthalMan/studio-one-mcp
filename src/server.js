@@ -32,6 +32,7 @@ import { writeAutomation } from './automation.js';
 import { toSeconds } from './time.js';
 import { liveChanges } from './changes.js';
 import { recordSetup } from './record.js';
+import { liveSends, setSend, liveChannels, setChannel, sampleMeters, inputMeters, trackInput, trackDelay } from './channelsettings.js';
 import { snapshot } from './snapshots.js';
 import { mixSnapshot } from './mixsnap.js';
 import { bounce } from './bounce.js';
@@ -138,20 +139,21 @@ server.tool(
 
 server.tool(
   'live_channels',
-  'List the mixer channels of the song open in Studio One right now, with live volume, pan, mute, solo, record-arm, input monitoring, automation mode, and routing (input and output names; read-only).',
-  {},
-  guard(() => call('channels')),
+  'List the mixer channels of the song open in Studio One right now, with live volume, pan, mute, solo, record-arm, input monitoring, automation mode, routing (input and output names; read-only), and each channel\'s Input Controls: input gain (inputGainDb, -24..+24) and polarity (invertL, invertR). With hardware: true, also the hardware input channels of Song Setup ("Channel 1".., "Main L/R") with their input gain and polarity.',
+  { hardware: z.boolean().optional().describe('Also list the hardware input channels (hardwareInputs)') },
+  guard((a) => liveChannels(call, a)),
 );
 
 server.tool(
   'live_set_channel',
-  'Change one mixer channel in the running Studio One. Values are Studio One normalised values (volume/pan 0..1, pan 0.5 = centre; mute/solo/recordArmed/monitor 0 or 1). Returns before/after.',
+  'Change one mixer channel in the running Studio One. Values are Studio One normalised values (volume/pan 0..1, pan 0.5 = centre; mute/solo/recordArmed/monitor 0 or 1). Input Controls: inputGain in dB (-24..+24; the input gain/trim), invertL / invertR 0 or 1 (polarity); with hardware: true these act on a hardware input channel of Song Setup ("Channel 3") instead of a song channel. Returns before/after.',
   {
     channel: z.string().describe('Exact channel label as shown in the console'),
-    field: z.enum(['volume', 'pan', 'mute', 'solo', 'recordArmed', 'monitor']),
+    field: z.enum(['volume', 'pan', 'mute', 'solo', 'recordArmed', 'monitor', 'inputGain', 'invertL', 'invertR']),
     value: z.number(),
+    hardware: z.boolean().optional().describe('inputGain / invertL / invertR on a hardware input channel'),
   },
-  guard((a) => call('setChannel', a)),
+  guard((a) => setChannel(call, a)),
 );
 
 server.tool(
@@ -469,20 +471,9 @@ server.tool(
 
 server.tool(
   'live_meters',
-  'Peak meters of every mixer channel in dB (-144 = silence). With duration_ms, samples repeatedly (e.g. while playing) and returns the highest peak per channel, plus which channels clipped (above -0.1 dB).',
-  { duration_ms: z.number().int().optional() },
-  guard(async ({ duration_ms }) => {
-    const first = await call('meters');
-    if (!duration_ms) return first;
-    const peak = new Map(first.map((m) => [m.label, Math.max(m.left ?? -144, m.right ?? -144)]));
-    const until = Date.now() + Math.min(duration_ms, 60000);
-    while (Date.now() < until) {
-      for (const m of await call('meters')) peak.set(m.label, Math.max(peak.get(m.label) ?? -144, m.left ?? -144, m.right ?? -144));
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    const channels = [...peak].map(([label, db]) => ({ label, peakDb: Math.round(db * 10) / 10 }));
-    return { durationMs: duration_ms, channels, clipped: channels.filter((c) => c.peakDb > -0.1).map((c) => c.label) };
-  }),
+  'Peak meters of every mixer channel in dB (-144 = silence). With duration_ms, samples repeatedly (e.g. while playing) and returns the highest peak per channel, plus which channels clipped (above -0.1 dB). With inputs: true, meters the hardware input channels of Song Setup instead ("Channel 1".., floor -60 dB), and lists which carried signal: the way to find which input a microphone is on, whatever track inputs are set to.',
+  { duration_ms: z.number().int().optional(), inputs: z.boolean().optional().describe('Meter the hardware inputs instead of the mixer channels') },
+  guard(({ duration_ms, inputs }) => (inputs ? inputMeters(call, duration_ms) : sampleMeters(call, 'meters', duration_ms))),
 );
 
 // Which rack the plug-in tools act on: a mixer channel's inserts, or an
@@ -803,16 +794,23 @@ server.tool(
 
 server.tool(
   'live_sends',
-  'Sends on each mixer channel of the running Studio One (or one channel): destination, level (0..1, Studio One normalised) and mute.',
+  'Sends on each mixer channel of the running Studio One (or one channel): destination, level (0..1, Studio One normalised), mute, pre or post fader (prefader), and pan as Studio One displays it ("<C>", "L50", "R25").',
   { channel: z.string().optional() },
-  guard((a) => call('sends', a)),
+  guard((a) => liveSends(call, a)),
 );
 
 server.tool(
   'live_set_send',
-  'Set a send level (0..1) and/or mute on a channel in the running Studio One (index from live_sends).',
-  { channel: z.string(), index: z.number().int(), level: z.number().optional(), muted: z.boolean().optional() },
-  guard((a) => call('setSend', a)),
+  'Set a send\'s level (0..1), mute, pre/post fader (prefader: true = pre-fader) and/or pan on a channel in the running Studio One (index from live_sends). pan is as Studio One displays it: "L50", "R25", "C", or -100 (hard left) .. 100 (hard right). Pre/post and pan return before/after; set back with "before".',
+  {
+    channel: z.string(),
+    index: z.number().int(),
+    level: z.number().optional(),
+    muted: z.boolean().optional(),
+    prefader: z.boolean().optional().describe('true: pre-fader, false: post-fader'),
+    pan: z.union([z.string(), z.number()]).optional().describe('"L50", "R25", "C", or -100..100'),
+  },
+  guard((a) => setSend(call, a)),
 );
 
 server.tool(
@@ -1012,7 +1010,7 @@ server.tool(
 
 server.tool(
   'live_record_setup',
-  'Recording setup in the running Studio One. With no arguments, reads the metronome: click, precount, precount length in bars, preroll. Set any of those, and/or record modes: replace, loopTakes or loopMix, takesToLayers, inputQuantize, noteErase (true/false). Record modes cannot be read back from Studio One, so they are reported as set, not confirmed. Auto Punch: punch off, in, out or both, and punchFrom/punchTo for the range (seconds or bars; Studio One punches between the loop locators, so this sets the loop range without turning looping on). The result shows punch-in and whether any autopunch is on (punch-out alone cannot be read separately once punch-in is on).',
+  'Recording setup in the running Studio One. Track input: with track (an audio track), reports its audio input and the song\'s inputs to choose from (Song Setup: "Channel 1".., "Main L/R"); with track and input, sets it, returning before/after. With no arguments, reads the metronome: click, precount, precount length in bars, preroll. Set any of those, and/or record modes: replace, loopTakes or loopMix, takesToLayers, inputQuantize, noteErase (true/false). Record modes cannot be read back from Studio One, so they are reported as set, not confirmed. Auto Punch: punch off, in, out or both, and punchFrom/punchTo for the range (seconds or bars; Studio One punches between the loop locators, so this sets the loop range without turning looping on). The result shows punch-in and whether any autopunch is on (punch-out alone cannot be read separately once punch-in is on).',
   {
     punch: z.enum(['off', 'in', 'out', 'both']).optional(),
     punchFrom: TIME.optional(),
@@ -1027,6 +1025,8 @@ server.tool(
     takesToLayers: z.boolean().optional(),
     inputQuantize: z.boolean().optional(),
     noteErase: z.boolean().optional(),
+    track: z.string().optional().describe('An audio track: report (or, with input, set) its audio input'),
+    input: z.string().optional().describe('With track: the input to record from, by name as in the input menu ("Channel 24", "Main L/R")'),
   },
   guard((a) => recordSetup(call, a)),
 );
@@ -1040,10 +1040,11 @@ server.tool(
 
 server.tool(
   'live_track_edit',
-  'Edit a track by exact name in the running Studio One: rename (and its mixer channel), color ("#rrggbb"), remove, move (reorder: put it just before or after another track; both at the top level, not inside a folder), route (send its channel\'s output to a bus or output, by channel name), folder (move it into a folder track, creating it with create: true; the folder is expanded so the track stays visible to these tools), renameEvents (name every event on it, numbered in time order if asked), or instrument (make an instrument track play another instrument already in the song: by rack number, instance name like "Mai Tai 2", or its audio channel name, as live_tracks shows them; the result has before and after). Rename and colour are not on the undo stack; route is set back by routing to the "before" channel the result gives; remove, move, folder and renameEvents undo with live_undo, and instrument is set back with the "before" instrument. The track selection is kept. Move, route, folder, renameEvents and instrument run through the MCP Track Edit task installed with the device.',
+  'Edit a track by exact name in the running Studio One: rename (and its mixer channel), color ("#rrggbb"), remove, move (reorder: put it just before or after another track; both at the top level, not inside a folder), route (send its channel\'s output to a bus or output, by channel name), folder (move it into a folder track, creating it with create: true; the folder is expanded so the track stays visible to these tools), renameEvents (name every event on it, numbered in time order if asked), delay (the inspector\'s track Delay in ms, negative = earlier: with ms sets it, one live_undo reverts it; without, reads it), or instrument (make an instrument track play another instrument already in the song: by rack number, instance name like "Mai Tai 2", or its audio channel name, as live_tracks shows them; the result has before and after). Rename and colour are not on the undo stack; route is set back by routing to the "before" channel the result gives; remove, move, folder and renameEvents undo with live_undo, and instrument is set back with the "before" instrument. The track selection is kept. Move, route, folder, renameEvents and instrument run through the MCP Track Edit task installed with the device.',
   {
     track: z.string(),
-    action: z.enum(['rename', 'color', 'remove', 'move', 'route', 'folder', 'renameEvents', 'instrument']),
+    action: z.enum(['rename', 'color', 'remove', 'move', 'route', 'folder', 'renameEvents', 'instrument', 'delay']),
+    ms: z.number().optional().describe('For delay: the track delay in milliseconds (omit to read it)'),
     name: z.string().optional().describe('For rename and renameEvents'),
     color: z.string().optional().describe('For color: "#rrggbb"'),
     to: z.string().optional().describe('For route: destination channel name, e.g. "Bus 1" or "Main"'),

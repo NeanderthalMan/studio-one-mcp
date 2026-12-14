@@ -131,7 +131,7 @@ class Bridge {
 
     handle(op, args) {
         switch (op) {
-            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong", "instrumentParams", "noteFx"] };
+            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong", "instrumentParams", "noteFx", "channelSettings"] };
             case "channels": return this.fromComponent(c => c.channels());
             case "setChannel": return this.fromComponent(c => c.setChannel(args));
             case "command": return this.command(args);
@@ -176,6 +176,13 @@ class Bridge {
             case "setNoteFxParam": return this.setNoteFxParam(args);
             case "setNoteFxBypass": return this.setNoteFxBypass(args);
             case "removeNoteFx": return this.removeNoteFx(args);
+            case "channelInput": return this.channelInput(args);
+            case "setChannelInput": return this.setChannelInput(args);
+            case "sendSettings": return this.sendSettings(args);
+            case "setSendSettings": return this.setSendSettings(args);
+            case "trackInput": return this.trackInput(args);
+            case "inputMeters": return this.inputMeters();
+            case "trackDelay": return this.trackDelay(args);
             case "instrumentParams": return this.fromComponent(c => c.instrumentParams(args));
             case "setInstrumentParam": return this.fromComponent(c => c.setInstrumentParam(args));
             case "eval": return this.evaluate(args);
@@ -334,6 +341,7 @@ class Bridge {
                 color: has(t, "color", "number") ? "#" + ("000000" + (t.color & 0xffffff).toString(16)).slice(-6) : null,
                 channel: t.channel && has(t.channel, "label", "string") ? t.channel.label : null,
                 takes: t.layers && has(t.layers, "count", "number") ? t.layers.count : null,
+                delay: has(t, "delay", "number") ? t.delay : null, // ms, the inspector's Delay
                 selected: selected.indexOf(t) >= 0,
             };
             if (entry.mediaType === "Music") {
@@ -452,17 +460,177 @@ class Bridge {
         return { plugins: f ? names.filter(n => n.toLowerCase().indexOf(f) >= 0) : names };
     }
 
-    mixerChannel(label) {
-        const con = docObject("Environment/MixerConsole");
-        if (!con || !has(con, "getChannelList", "function")) return fail("the mixer console is not available");
-        const list = con.getChannelList(1);
-        if (!list || !has(list, "getChannel", "function")) return fail("the mixer console is not available");
-        const hits = [];
-        for (let i = 0; i < list.numChannels; i++) {
-            const c = list.getChannel(i);
-            if (c && c.label === label) hits.push(c);
+    // kind: 1 (default) the song's channels (tracks, buses, FX), 0 the hardware
+    // input channels of Song Setup ("Channel 1".., "Main L/R"), as 5.5.2 lists them.
+    mixerChannel(label, kind) {
+        const list = consoleChannels(kind === undefined ? 1 : kind);
+        if (!list) return fail("the mixer console is not available");
+        const hits = list.filter(c => c.label === label);
+        if (hits.length !== 1) return fail(hits.length ? "channel name is ambiguous: " + label : "no " + (kind === 0 ? "input channel" : "channel") + " named " + label);
+        return hits[0];
+    }
+
+    // ---- channel input controls, send settings, track input, track delay ------
+    //
+    // Seen on 5.5.2 (so-d4c.1, so-1jo.1 surveys, 2026-12-14), all through the
+    // mixer console's channel objects rather than the surface bank:
+    //  - channel.find("InputFX"): "gain" (-24..+24 dB), "invertPhaseL/R" (0/1),
+    //    on track channels and hardware input channels alike;
+    //  - channel.find("Sends").find("Send01"), Send02…: "prefader" (0/1), "pan"
+    //    (0..1, "<C>" at the centre), "level", "bypass";
+    //  - channel.recordUnit.selectPort(port), port from
+    //    Environment.getPortList("Audio", 1): the track's audio input;
+    //  - hardware input channels' "level1"/"level2" meters (display "-60.00" at silence);
+    //  - track.delay (ms) and setTrackDelay(track, ms) on the track root's
+    //    AudioFunctions, one undo step.
+
+    // { channel?, hardware? }: input gain and polarity of one channel or of all.
+    channelInput(args) {
+        const kind = args.hardware ? 0 : 1;
+        let list;
+        if (args.channel !== undefined) {
+            const ch = this.mixerChannel(String(args.channel), kind);
+            if (isFail(ch)) return ch;
+            list = [ch];
+        } else {
+            list = consoleChannels(kind);
+            if (!list) return fail("the mixer console is not available");
         }
-        if (hits.length !== 1) return fail(hits.length ? "channel name is ambiguous: " + label : "no channel named " + label);
+        const out = [];
+        for (const ch of list) {
+            const v = inputView(ch);
+            if (v) out.push(v);
+            else if (args.channel !== undefined) return fail(args.channel + " has no input controls");
+        }
+        return out;
+    }
+
+    // { channel, hardware?, gain? (dB), invertL?, invertR? }
+    setChannelInput(args) {
+        const ch = this.mixerChannel(String(args.channel), args.hardware ? 0 : 1);
+        if (isFail(ch)) return ch;
+        const ifx = has(ch, "find", "function") ? ch.find("InputFX") : null;
+        if (!ifx || !has(ifx, "findParameter", "function")) return fail(args.channel + " has no input controls");
+        const before = inputView(ch);
+        const set = { gain: args.gain, invertPhaseL: args.invertL, invertPhaseR: args.invertR };
+        for (const name in set) {
+            if (set[name] === undefined) continue;
+            const p = ifx.findParameter(name);
+            if (!p || !has(p, "setValue", "function")) return fail(args.channel + " has no " + name + " control");
+            const v = typeof set[name] === "boolean" ? (set[name] ? 1 : 0) : set[name];
+            if (typeof v !== "number" || v < p.min || v > p.max) return fail(name + " must be from " + p.min + " to " + p.max);
+            p.setValue(v, true);
+        }
+        return { channel: String(args.channel), before: before, after: inputView(ch) };
+    }
+
+    // { channel? }: [{ channel, sends: [{ position, key, prefader, pan, panText, level, bypassed }] }]
+    sendSettings(args) {
+        let list;
+        if (args.channel !== undefined) {
+            const ch = this.mixerChannel(String(args.channel));
+            if (isFail(ch)) return ch;
+            list = [ch];
+        } else {
+            list = consoleChannels(1);
+            if (!list) return fail("the mixer console is not available");
+        }
+        const out = [];
+        for (const ch of list) {
+            const slots = sendSlots(ch);
+            if (args.channel !== undefined || slots.length) out.push({ channel: String(ch.label), sends: slots.map(sendView) });
+        }
+        return out;
+    }
+
+    // { channel, position (0-based, in Send01.. order), prefader?, pan? }
+    // pan: { side: "L"|"R"|"C", amount: 0..100 } as Studio One displays a send's pan.
+    // The send pan's display was seen mirrored against a channel pan (0.25 read
+    // "R50"), so the side is checked against the display after setting and the
+    // value mirrored if it came out on the other side.
+    setSendSettings(args) {
+        const ch = this.mixerChannel(String(args.channel));
+        if (isFail(ch)) return ch;
+        const slots = sendSlots(ch);
+        const s = slots[args.position];
+        if (!s) return fail("no send " + args.position + " on " + args.channel + (slots.length ? " (0.." + (slots.length - 1) + ")" : " (it has no sends)"));
+        const before = sendView(s);
+        if (args.prefader !== undefined) {
+            const p = s.node.findParameter("prefader");
+            if (!p || !has(p, "setValue", "function")) return fail("this send has no pre/post fader switch");
+            p.setValue(args.prefader ? 1 : 0, true);
+        }
+        if (args.pan !== undefined) {
+            const p = s.node.findParameter("pan");
+            if (!p || !has(p, "setValue", "function")) return fail("this send has no pan");
+            const side = args.pan && args.pan.side;
+            const amount = args.pan && args.pan.amount;
+            if (["L", "R", "C"].indexOf(side) < 0 || typeof amount !== "number" || amount < 0 || amount > 100) return fail("pan: side L, R or C and amount 0..100");
+            const off = side === "C" ? 0 : amount / 200;
+            let v = side === "L" ? 0.5 - off : 0.5 + off;
+            p.setValue(v, true);
+            const shown = panSide(p.string);
+            if (off > 0 && shown && shown !== side) p.setValue(1 - v, true);
+        }
+        return { channel: String(args.channel), position: args.position, before: before, after: sendView(sendSlots(ch)[args.position]) };
+    }
+
+    // { track, input? }: a track's audio input; with input (a port label from
+    // the list), sets it. Returns before/after and the inputs to choose from.
+    trackInput(args) {
+        const t = this.oneTrack(args.track);
+        if (isFail(t)) return t;
+        if (!has(t, "mediaType", "string") || t.mediaType !== "Audio") return fail(args.track + " is not an audio track (only audio tracks have an audio input)");
+        const label = t.channel && has(t.channel, "label", "string") ? t.channel.label : null;
+        const ch = label ? this.mixerChannel(label) : fail(args.track + " has no mixer channel");
+        if (isFail(ch)) return ch;
+        const unit = has(ch, "recordUnit", "object") ? ch.recordUnit : null;
+        const ports = audioInputPorts();
+        if (!ports) return fail("the song's audio inputs are not available");
+        const before = paramString(ch, "recordPort");
+        const out = { track: String(args.track), channel: label, before: before, inputs: ports.map(p => p.label) };
+        if (args.input === undefined) return out;
+        const want = String(args.input);
+        const port = ports.filter(p => p.label === want)[0] || ports.filter(p => p.label.toLowerCase() === want.toLowerCase())[0];
+        if (!port) return fail("no input named " + want + " (inputs: " + out.inputs.join(", ") + ")");
+        if (!unit || !has(unit, "selectPort", "function")) return fail("this Studio One cannot set a track's input from a script");
+        unit.selectPort(port.port);
+        out.after = paramString(ch, "recordPort");
+        return out;
+    }
+
+    // Peak of each hardware input channel, in dB as displayed (-60 is the floor).
+    inputMeters() {
+        const list = consoleChannels(0);
+        if (!list) return fail("the mixer console is not available");
+        return list.map(c => ({ label: String(c.label), left: meterDb(c, "level1"), right: meterDb(c, "level2") }));
+    }
+
+    // { track, ms? }: the track's delay in ms; with ms, sets it (one undo step).
+    trackDelay(args) {
+        const t = this.oneTrack(args.track);
+        if (isFail(t)) return t;
+        if (!has(t, "delay", "number")) return fail(args.track + " has no track delay");
+        const before = t.delay;
+        if (args.ms === undefined) return { track: String(args.track), delay: before };
+        if (typeof args.ms !== "number" || !isFinite(args.ms)) return fail("ms must be a number");
+        const root = has(t, "getRoot", "function") ? t.getRoot() : null;
+        if (!root || !has(root, "createFunctions", "function")) return fail("this Studio One cannot set a track's delay from a script");
+        let fns = null;
+        for (const name of ["AudioFunctions", "AutomationFunctions", "MusicPartFunctions"]) {
+            const f = root.createFunctions(name);
+            if (f && has(f, "setTrackDelay", "function")) { fns = f; break; }
+        }
+        if (!fns) return fail("this Studio One cannot set a track's delay from a script");
+        fns.setTrackDelay(t, args.ms);
+        return { track: String(args.track), before: before, after: t.delay };
+    }
+
+    oneTrack(name) {
+        const list = trackList();
+        if (!list) return fail("no song open");
+        const hits = uniqueTracks(list).filter(t => String(t.name) === String(name));
+        if (hits.length !== 1) return fail(hits.length ? "track name is ambiguous: " + name : "no track named " + name);
         return hits[0];
     }
 
@@ -1062,6 +1230,97 @@ function noteFxSlots(rack) {
 }
 
 function slotView(s) { return { slot: s.slot, key: s.key, name: s.name, bypassed: s.bypassed }; }
+
+// The mixer console's channels of one kind (0 hardware inputs, 1 song channels)
+// as an array, or null.
+function consoleChannels(kind) {
+    const con = docObject("Environment/MixerConsole");
+    if (!con || !has(con, "getChannelList", "function")) return null;
+    const list = con.getChannelList(kind);
+    if (!list || !has(list, "getChannel", "function")) return null;
+    const out = [];
+    for (let i = 0; i < list.numChannels; i++) {
+        const c = list.getChannel(i);
+        if (c) out.push(c);
+    }
+    return out;
+}
+
+function paramValue(obj, name) {
+    const p = obj && has(obj, "findParameter", "function") ? obj.findParameter(name) : null;
+    return p ? p.value : null;
+}
+
+// A channel's Input Controls (its InputFX child), or null if it has none.
+function inputView(ch) {
+    const ifx = has(ch, "find", "function") ? ch.find("InputFX") : null;
+    if (!ifx || !has(ifx, "findParameter", "function")) return null;
+    const l = paramValue(ifx, "invertPhaseL"), r = paramValue(ifx, "invertPhaseR");
+    return {
+        channel: String(ch.label),
+        gainDb: paramValue(ifx, "gain"),
+        gainText: paramString(ifx, "gain"),
+        invertL: l === null ? null : !!l,
+        invertR: r === null ? null : !!r,
+    };
+}
+
+// A channel's send slots in order (Send01, Send02…, found by name).
+function sendSlots(ch) {
+    const folder = has(ch, "find", "function") ? ch.find("Sends") : null;
+    const out = [];
+    if (!folder || !has(folder, "find", "function")) return out;
+    for (let i = 1; i <= 32; i++) {
+        const key = "Send" + (i < 10 ? "0" : "") + i;
+        const node = folder.find(key);
+        if (node && has(node, "findParameter", "function")) out.push({ position: out.length, key: key, node: node });
+    }
+    return out;
+}
+
+function sendView(s) {
+    const pre = paramValue(s.node, "prefader"), bp = paramValue(s.node, "bypass");
+    const text = paramString(s.node, "pan");
+    return {
+        position: s.position, key: s.key,
+        prefader: pre === null ? null : !!pre,
+        pan: paramValue(s.node, "pan"), panText: text, panSide: panSide(text),
+        levelText: paramString(s.node, "level"),
+        bypassed: bp === null ? null : !!bp,
+    };
+}
+
+// "L" | "R" | "C" from a pan display ("L50", "R25", "<C>", "C"), or null.
+function panSide(text) {
+    const s = String(text === null || text === undefined ? "" : text).toUpperCase();
+    if (/L\s*\d/.test(s) || /\d\s*L/.test(s)) return "L";
+    if (/R\s*\d/.test(s) || /\d\s*R/.test(s)) return "R";
+    if (/^<?\s*C\s*>?$/.test(s.trim())) return "C";
+    return null;
+}
+
+// The song's audio inputs (Song Setup), [{ label, port }], or null. 1 is what
+// Studio One's own scripts call Devices.kOutputPort; Devices is not defined here.
+function audioInputPorts() {
+    const env = docObject("Environment");
+    if (!env || !has(env, "getPortList", "function")) return null;
+    const pl = env.getPortList("Audio", 1);
+    if (!pl || !has(pl, "getPort", "function") || !has(pl, "count", "number")) return null;
+    const out = [];
+    for (let i = 0; i < pl.count; i++) {
+        const p = pl.getPort(i);
+        if (p && p.label !== undefined && p.label !== null) out.push({ label: String(p.label), port: p });
+    }
+    return out;
+}
+
+// A meter parameter in dB: its display text ("-60.00") when numeric, else its value.
+function meterDb(ch, name) {
+    const p = has(ch, "findParameter", "function") ? ch.findParameter(name) : null;
+    if (!p) return null;
+    const d = parseFloat(String(p.string));
+    return isNaN(d) ? (typeof p.value === "number" ? p.value : null) : d;
+}
 
 // The instrument an instrument track plays, from its note channel (5.5.2):
 // "outputPort" reads "<instrument input> - <rack number> - <instance name>"
