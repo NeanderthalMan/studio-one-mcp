@@ -29,6 +29,7 @@ import { trackEdit, addBus, trackTask, addInstrumentTrack, addPlugin, addFxSend,
 import { liveEvents, editEvents, liveFades } from './events.js';
 import { timeEdit } from './timeedit.js';
 import { timeSignature } from './signatures.js';
+import { liveKey } from './key.js';
 import { writeAutomation } from './automation.js';
 import { toSeconds } from './time.js';
 import { liveChanges } from './changes.js';
@@ -1182,6 +1183,17 @@ server.tool(
     denominator: z.number().int().optional(),
   },
   guard((a) => timeSignature(call, a)),
+);
+
+server.tool(
+  'live_key',
+  'The key of the song open in Studio One, as the transport shows it. get (default): the key ("A♭ major", or null for no key). set: change it by name ("A minor", "F#", "Bb major", "C#m", "none"); returns before and after, one live_undo puts it back. Studio One lists 13 major and 13 minor keys, so a few names are respelled (C# major is set as Db major). The tool checks the key Studio One shows afterwards and puts the old one back if it differs. index sets a key list entry (0..26, 26 = no key) directly. Key changes later in the song: song_chords (saved file). The chord track cannot be reached live: use song_chord_edit, or live_reload_song chords for the open song.',
+  {
+    action: z.enum(['get', 'set']).optional(),
+    key: z.string().optional().describe('For set: a key like "A minor", "F#", "Bb major", "C#m", or "none"'),
+    index: z.number().int().optional().describe("For set, instead of key: an entry of Studio One's key list, 0..26"),
+  },
+  guard((a) => liveKey(call, a)),
 );
 
 server.tool(
