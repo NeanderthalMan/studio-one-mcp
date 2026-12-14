@@ -10,8 +10,14 @@
 //    track (with only another track selected it made a new track), so the target
 //    is focused first through the editor. One undo step; it uses the clipboard.
 //    (Duplicating into occupied space did nothing visible, so copy does not.)
+//  - duplicateShared is Edit/Duplicate Shared: the copy shares the original's
+//    clip (so-qh6.1, on an instrument part), so editing one edits both. shared
+//    lists events that share a clip (ev.clip is the same object), across tracks;
+//    separate is Event/Separate Shared Copies on the selected event, Studio One's
+//    own task that runs the audio and instrument part variants.
 import { trackTask } from './tracks.js';
 import { toSeconds } from './time.js';
+import { setRipple } from './timeedit.js';
 
 // Edit commands go to the arrangement editor, not to whatever view has focus.
 // An older bridge without editorCommand gets the plain command.
@@ -28,11 +34,24 @@ async function restoreSelection(call, names) {
   for (const [i, name] of names.entries()) await call('selectTrack', { name, exclusive: i === 0 }).catch(() => {});
 }
 
+// A task op new in so-qh6: an older installed task says "unknown op".
+async function newOpTask(call, op) {
+  try {
+    return await trackTask(call, op);
+  } catch (e) {
+    if (new RegExp(`unknown op ${op.op}\\b`).test(String(e.message))) throw new Error(`the installed MCP Track Edit task predates ${op.op}: run npm run install-device and restart Studio One`);
+    throw e;
+  }
+}
+
+const SHARED_NOTE = 'Events in one group share their content. For instrument parts that means shared copies; audio events also share a clip when they were cut from one recording.';
+
 const list = async (call, track) => (await trackTask(call, { op: 'events', track })).events;
 
 export async function liveEvents(call, a) {
   const { track, action = 'list', event } = a;
   if (action === 'list') return { track, events: await list(call, track) };
+  if (action === 'shared') return { track, ...(await newOpTask(call, { op: 'sharedCopies', track })), note: SHARED_NOTE };
   if (event === undefined) throw new Error(`${action} needs event (number from list, or name)`);
   switch (action) {
     case 'edit': {
@@ -43,10 +62,24 @@ export async function liveEvents(call, a) {
       const r = await trackTask(call, op);
       return { track, before: r.before, after: r.after, done: r.done, note: 'One live_undo reverts the whole edit.' };
     }
+    case 'separate': {
+      const song = await call('song');
+      let picked;
+      try {
+        picked = (await trackTask(call, { op: 'selectEvent', track, event })).selected;
+        const r = await call('editorCommand', { category: 'Event', name: 'Separate Shared Copies' });
+        if (!r.executed) throw new Error(`Event/Separate Shared Copies is not available for event ${event} (is it a shared copy? see action shared)`);
+      } finally {
+        await call('command', { category: 'Edit', name: 'Deselect All' }).catch(() => {});
+        await restoreSelection(call, song.selectedTracks);
+      }
+      return { track, separated: picked, ...(await newOpTask(call, { op: 'sharedCopies', track })), note: 'One live_undo should put the sharing back.' };
+    }
     case 'duplicate':
+    case 'duplicateShared':
     case 'copy': {
       const times = a.times ?? 1;
-      if (action === 'duplicate' && (!Number.isInteger(times) || times < 1 || times > 64)) throw new Error('times must be 1 to 64');
+      if (action !== 'copy' && (!Number.isInteger(times) || times < 1 || times > 64)) throw new Error('times must be 1 to 64');
       const song = await call('song');
       const at = action === 'copy' ? await toSeconds(call, a.to) : null;
       if (action === 'copy' && at === undefined) throw new Error('copy needs to (seconds or bars)');
@@ -54,10 +87,11 @@ export async function liveEvents(call, a) {
       const before = (await list(call, target)).length;
       try {
         await trackTask(call, { op: 'selectEvent', track, event });
-        if (action === 'duplicate') {
+        if (action !== 'copy') {
+          const name = action === 'duplicate' ? 'Duplicate' : 'Duplicate Shared';
           for (let i = 0; i < times; i++) {
-            const r = await edit(call, 'Duplicate');
-            if (!r.executed) throw new Error('Edit/Duplicate did not run');
+            const r = await edit(call, name);
+            if (!r.executed) throw new Error(`Edit/${name} did not run`);
           }
         } else {
           if (!(await edit(call, 'Copy')).executed) throw new Error('Edit/Copy did not run');
@@ -76,7 +110,7 @@ export async function liveEvents(call, a) {
         track: target,
         added: after.length - before,
         events: after,
-        note: action === 'duplicate' ? `${times} live_undo steps revert it. The copies go right after the event; into occupied space they may not show.` : 'Uses the clipboard. One live_undo reverts the paste.',
+        note: action === 'copy' ? 'Uses the clipboard. One live_undo reverts the paste.' : `${times} live_undo steps revert it. The copies go right after the event; into occupied space they may not show.${action === 'duplicateShared' ? ' They share the original\'s content: editing one edits all (action shared lists them, separate unlinks one).' : ''}`,
       };
     }
     default:
@@ -125,7 +159,19 @@ async function gainEvents(call, a) {
   return out;
 }
 
+// ripple: true turns Studio One's ripple edit mode on for this edit (a delete or
+// trim then pulls the later events on the track along) and off afterwards.
 export async function editEvents(call, a) {
+  if (!a.ripple) return editEventsOnce(call, a);
+  await setRipple(call, true);
+  try {
+    return { ...(await editEventsOnce(call, a)), ripple: 'on for this edit, then off' };
+  } finally {
+    await setRipple(call, false).catch(() => {});
+  }
+}
+
+async function editEventsOnce(call, a) {
   const { track, action } = a;
   if (action === 'gain') return gainEvents(call, a);
   const filtered = a.events !== undefined || a.from !== undefined || a.to !== undefined;
@@ -187,4 +233,38 @@ export function checkEdit(action, picked, before, after) {
   if (!want || after.length !== before.length) return null;
   const wrong = before.filter((e, i) => after[i].muted !== (nums.has(e.number) ? want(e) : e.muted)).map((e) => e.number);
   return wrong.length ? `mute state is not as expected on event(s) ${wrong.join(', ')}; check live_events and live_undo if needed` : null;
+}
+
+// ---- live_fades (so-qh6.6) ---------------------------------------------------------
+//
+// Fades and crossfades on a track's audio events, through the MCP Track Edit task's
+// fades / crossfade / fadeEvents ops (AudioFunctions, as Studio One's own Create
+// Crossfades task uses it). Each change is one task, so one undo step. A filter
+// (events, from/to) picks events as live_edit_events does; without one, all.
+export async function liveFades(call, a) {
+  const { track, action = 'list' } = a;
+  const op = { track };
+  if (a.events !== undefined) op.events = Array.isArray(a.events) ? a.events : [a.events];
+  const from = await toSeconds(call, a.from);
+  const to = await toSeconds(call, a.to);
+  if (from !== undefined) op.from = from;
+  if (to !== undefined) op.to = to;
+  if (a.type !== undefined) op.type = a.type;
+  if (a.bend !== undefined) op.bend = a.bend;
+  const undo = 'One live_undo reverts it.';
+  switch (action) {
+    case 'list':
+      return newOpTask(call, { ...op, op: 'fades' });
+    case 'crossfade':
+      if (a.length !== undefined) op.length = a.length;
+      return { ...(await newOpTask(call, { ...op, op: 'crossfade' })), note: `${undo} Without length, each crossfade fits the overlap.` };
+    case 'removeCrossfades':
+      return { ...(await newOpTask(call, { ...op, op: 'crossfade', remove: true })), note: undo };
+    case 'fade':
+      if (a.fade_in !== undefined) op.fadeIn = a.fade_in;
+      if (a.fade_out !== undefined) op.fadeOut = a.fade_out;
+      return { ...(await newOpTask(call, { ...op, op: 'fadeEvents' })), note: undo };
+    default:
+      throw new Error('action must be list, crossfade, removeCrossfades or fade');
+  }
 }

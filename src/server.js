@@ -26,7 +26,8 @@ import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
 import { tempo } from './tempo.js';
 import { trackEdit, addBus, trackTask, addInstrumentTrack, addPlugin, addFxSend, createPart, addNotes } from './tracks.js';
-import { liveEvents, editEvents } from './events.js';
+import { liveEvents, editEvents, liveFades } from './events.js';
+import { timeEdit } from './timeedit.js';
 import { timeSignature } from './signatures.js';
 import { writeAutomation } from './automation.js';
 import { toSeconds } from './time.js';
@@ -471,8 +472,43 @@ server.tool(
     to: TIME.optional().describe('Only events starting before this position'),
     db: z.number().optional().describe('gain: set each event\'s gain to this many dB'),
     add_db: z.number().optional().describe('gain: add this many dB to each event\'s gain'),
+    ripple: z.boolean().optional().describe('Turn ripple edit on for this edit (a delete or trim pulls the later events on the track along), then off'),
   },
   guard((a) => editEvents(call, a)),
+);
+
+const EVENT_FILTER = {
+  events: z.union([z.number().int(), z.string(), z.array(z.union([z.number().int(), z.string()]))]).optional().describe('Only these events: number(s) from live_events, or name(s)'),
+  from: TIME.optional().describe('Only events starting at or after this position'),
+  to: TIME.optional().describe('Only events starting before this position'),
+};
+
+server.tool(
+  'live_fades',
+  "Fades and crossfades on a track's audio events in the running Studio One. list: each audio event's fade in/out (length in seconds, type, bend) and which events overlap and whether the overlap is crossfaded. crossfade: crossfade every overlapping pair (the right event starts inside the left one); without length each crossfade fits the overlap, with length (seconds) it has that length. removeCrossfades: set both fades of each overlapping pair to 0. fade: fade_in and/or fade_out (seconds) on each event. type and bend (Studio One's own fade type number and curve bend, as list shows them) reshape the fades. Without a filter (events, from/to) it acts on all of the track's events; instrument parts are skipped. Each change is one live_undo.",
+  {
+    track: z.string(),
+    action: z.enum(['list', 'crossfade', 'removeCrossfades', 'fade']).optional(),
+    ...EVENT_FILTER,
+    length: z.number().optional().describe('crossfade: length in seconds (default: the overlap)'),
+    fade_in: z.number().optional().describe('fade: fade-in length in seconds (0 removes it)'),
+    fade_out: z.number().optional().describe('fade: fade-out length in seconds (0 removes it)'),
+    type: z.number().int().optional().describe('Fade type number, as list reports it'),
+    bend: z.number().optional().describe('Fade curve bend, as list reports it'),
+  },
+  guard((a) => liveFades(call, a)),
+);
+
+server.tool(
+  'live_time_edit',
+  'Edit time across the whole song in the running Studio One. deleteTime {start, end}: remove that stretch from every track, with markers and arranger sections, and pull everything after it back. insertSilence {start, end}: insert that much empty time at start on every track and push everything later. Positions are seconds or bars like "9.1.1.0"; the loop range is used for the command and put back. One live_undo reverts either. ripple {on}: turn Studio One\'s ripple edit mode on or off (it cannot be read back; live_edit_events ripple: true does one edit with it). Studio One 5.5 has no shuffle mode.',
+  {
+    action: z.enum(['deleteTime', 'insertSilence', 'ripple']),
+    start: TIME.optional(),
+    end: TIME.optional(),
+    on: z.boolean().optional().describe('ripple: true turns ripple edit on, false off'),
+  },
+  guard((a) => timeEdit(call, a)),
 );
 
 server.tool(
@@ -1119,10 +1155,10 @@ server.tool(
 
 server.tool(
   'live_events',
-  "One event (audio clip or instrument part) on a track in the running Studio One. list: the track's events, numbered in time order, with start/end in seconds and, for audio, gain (dB) and fade lengths. edit {event, and any of: to (new start), to_track (move it to another track), gain_db (set), add_gain_db, fade_in / fade_out (seconds, audio)}: one live_undo reverts the whole edit. duplicate {event, times}: copies right after it, times times. copy {event, to, to_track?}: pastes a copy at a position (uses the clipboard). Positions are seconds or bars like \"9.1.1.0\".",
+  "One event (audio clip or instrument part) on a track in the running Studio One. list: the track's events, numbered in time order, with start/end in seconds and, for audio, gain (dB) and fade lengths. edit {event, and any of: to (new start), to_track (move it to another track), gain_db (set), add_gain_db, fade_in / fade_out (seconds, audio)}: one live_undo reverts the whole edit. duplicate {event, times}: copies right after it, times times. duplicateShared {event, times}: the same, as shared copies (editing one edits them all). shared: groups of events that share content, any of them on this track (across all tracks). separate {event}: make a shared copy independent. copy {event, to, to_track?}: pastes a copy at a position (uses the clipboard). Positions are seconds or bars like \"9.1.1.0\".",
   {
     track: z.string(),
-    action: z.enum(['list', 'edit', 'duplicate', 'copy']).optional(),
+    action: z.enum(['list', 'edit', 'duplicate', 'duplicateShared', 'shared', 'separate', 'copy']).optional(),
     event: z.union([z.number().int(), z.string()]).optional().describe('Event number (from list) or name'),
     to: TIME.optional(),
     to_track: z.string().optional(),

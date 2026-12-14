@@ -593,6 +593,201 @@ mtoOps.gainEvents = function (context, op) {
 	return { track: op.track, changed: changed, skipped: skipped };
 };
 
+// ---- fades and crossfades (so-qh6.6) -------------------------------------------------
+//
+// From Studio One's own scripts (5.5.2): the Create Crossfades task calls
+// AudioFunctions.createCrossFade(left, right) for each event that overlaps the next
+// one, once per left event; the toolset calls createCrossFades([left, right],
+// lengthSeconds) (0.010 there); Glue calls createFadeOut(event, type, length, bend)
+// with the values from event.volumeCurve (fadeInType, fadeInLength, fadeInBend and
+// the fadeOut ones). A crossfade is the left event's fade-out over the right
+// event's fade-in, so removing one sets both lengths to 0.
+
+function mtoEventEnd(ev) { return ev && ev.endTime && typeof ev.endTime.seconds === "number" ? ev.endTime.seconds : 0; }
+
+// Picked by the filter, or every event on the track without one: [{ event, number }].
+function mtoPickOrAll(list, op, trackName) {
+	var filtered = (op.events && typeof op.events.length === "number") || typeof op.from === "number" || typeof op.to === "number";
+	if (filtered) return mtoFilterEvents(list, op);
+	if (!list.length) return { error: "track " + trackName + " has no events" };
+	var picked = [];
+	for (var i = 0; i < list.length; i++) picked.push({ event: list[i], number: i + 1 });
+	return { picked: picked };
+}
+
+function mtoFadeInfo(ev, number) {
+	var vc = ev.volumeCurve;
+	var out = { number: number, name: typeof ev.name === "string" ? ev.name : "", start: mtoSeconds(ev.startTime), end: mtoSeconds(ev.endTime) };
+	if (!vc) return out;
+	out.fadeIn = mtoRound(vc.fadeInLength);
+	out.fadeInType = typeof vc.fadeInType === "number" ? vc.fadeInType : null;
+	out.fadeInBend = typeof vc.fadeInBend === "number" ? mtoRound(vc.fadeInBend) : null;
+	out.fadeOut = mtoRound(vc.fadeOutLength);
+	out.fadeOutType = typeof vc.fadeOutType === "number" ? vc.fadeOutType : null;
+	out.fadeOutBend = typeof vc.fadeOutBend === "number" ? mtoRound(vc.fadeOutBend) : null;
+	return out;
+}
+
+// Audio events among the picked ones, and the numbers of the others.
+function mtoSplitAudio(picked) {
+	var audio = [], skipped = [];
+	for (var i = 0; i < picked.length; i++) {
+		if (picked[i].event.volumeCurve) audio.push(picked[i]);
+		else skipped.push(picked[i].number);
+	}
+	return { audio: audio, skipped: skipped };
+}
+
+// Each audio event paired with the first later-starting one that begins inside it
+// (one partner per left event, as Studio One's own task does). Picked is in time order.
+function mtoOverlaps(picked) {
+	var pairs = [];
+	for (var i = 0; i < picked.length; i++) {
+		var a = picked[i].event, as = mtoEventStart(a), ae = mtoEventEnd(a);
+		for (var j = i + 1; j < picked.length; j++) {
+			var bs = mtoEventStart(picked[j].event);
+			if (bs > as + 0.0005 && bs < ae - 0.0005) { pairs.push({ left: picked[i], right: picked[j], overlap: mtoRound(ae - bs) }); break; }
+		}
+	}
+	return pairs;
+}
+
+function mtoPairInfo(p) {
+	var l = p.left.event.volumeCurve, r = p.right.event.volumeCurve;
+	var fo = l ? mtoRound(l.fadeOutLength) : null, fi = r ? mtoRound(r.fadeInLength) : null;
+	return { left: p.left.number, right: p.right.number, overlap: p.overlap, leftFadeOut: fo, rightFadeIn: fi, crossfaded: !!(fo && fi) };
+}
+
+function mtoAudioFunctions(context, need) {
+	var root = context.functions ? context.functions.root : null;
+	var audio = mtoFn(root, "createFunctions") ? root.createFunctions("AudioFunctions") : null;
+	for (var i = 0; i < need.length; i++) if (!mtoFn(audio, need[i])) return null;
+	return audio;
+}
+
+// { track, events?, from?, to? }: fade lengths and shapes of the picked (or all)
+// events, and which audio events overlap and whether that overlap is crossfaded.
+mtoOps.fades = function (context, op) {
+	var t = mtoTrack(context, op.track);
+	if (t.error) return t;
+	var r = mtoPickOrAll(mtoEvents(t.track), op, op.track);
+	if (r.error) return r;
+	var s = mtoSplitAudio(r.picked), events = [], overlaps = [];
+	for (var i = 0; i < s.audio.length; i++) events.push(mtoFadeInfo(s.audio[i].event, s.audio[i].number));
+	var pairs = mtoOverlaps(s.audio);
+	for (var k = 0; k < pairs.length; k++) overlaps.push(mtoPairInfo(pairs[k]));
+	return { track: op.track, events: events, overlaps: overlaps, skipped: s.skipped };
+};
+
+// { track, events?, from?, to?, length?, type?, bend?, remove? }: crossfade every
+// overlapping pair of picked audio events: with length (seconds) through
+// createCrossFades([left, right], length), without it through createCrossFade(left,
+// right), which fits the overlap. type/bend then reshape both sides. remove sets
+// both fades of each pair to 0. One task, so one undo step.
+mtoOps.crossfade = function (context, op) {
+	var t = mtoTrack(context, op.track);
+	if (t.error) return t;
+	var r = mtoPickOrAll(mtoEvents(t.track), op, op.track);
+	if (r.error) return r;
+	var s = mtoSplitAudio(r.picked);
+	var pairs = mtoOverlaps(s.audio);
+	if (!pairs.length) return { error: "no two picked audio events overlap (a crossfade needs the right event to start inside the left one)" };
+	var withLength = typeof op.length === "number";
+	if (withLength && !(op.length > 0)) return { error: "length must be more than 0 seconds" };
+	var reshape = typeof op.type === "number" || typeof op.bend === "number";
+	var need = ["createFadeIn", "createFadeOut"];
+	if (!op.remove) need.push(withLength ? "createCrossFades" : "createCrossFade");
+	var audio = mtoAudioFunctions(context, need);
+	if (!audio) return { error: "crossfades are not available here" };
+	audio.executeImmediately = true;
+	for (var i = 0; i < pairs.length; i++) {
+		var a = pairs[i].left.event, b = pairs[i].right.event;
+		var av = a.volumeCurve, bv = b.volumeCurve;
+		if (op.remove) {
+			audio.createFadeOut(a, av.fadeOutType || 0, 0, av.fadeOutBend || 0);
+			audio.createFadeIn(b, bv.fadeInType || 0, 0, bv.fadeInBend || 0);
+			continue;
+		}
+		if (withLength) audio.createCrossFades([a, b], op.length);
+		else audio.createCrossFade(a, b);
+		if (reshape) {
+			// Read the curves again: the crossfade has just set their lengths.
+			var an = a.volumeCurve || av, bn = b.volumeCurve || bv;
+			audio.createFadeOut(a, typeof op.type === "number" ? op.type : an.fadeOutType || 0, an.fadeOutLength || 0, typeof op.bend === "number" ? op.bend : an.fadeOutBend || 0);
+			audio.createFadeIn(b, typeof op.type === "number" ? op.type : bn.fadeInType || 0, bn.fadeInLength || 0, typeof op.bend === "number" ? op.bend : bn.fadeInBend || 0);
+		}
+	}
+	audio.executeImmediately = false;
+	var out = [];
+	for (var k = 0; k < pairs.length; k++) out.push(mtoPairInfo(pairs[k]));
+	return { track: op.track, pairs: out, skipped: s.skipped };
+};
+
+// { track, events?, from?, to?, fadeIn?, fadeOut?, type?, bend? }: fade in and/or
+// out (seconds) on every picked audio event; type/bend alone reshape the fades
+// they have. One task, so one undo step. Instrument parts are skipped.
+mtoOps.fadeEvents = function (context, op) {
+	var t = mtoTrack(context, op.track);
+	if (t.error) return t;
+	var fin = typeof op.fadeIn === "number", fout = typeof op.fadeOut === "number";
+	var reshape = typeof op.type === "number" || typeof op.bend === "number";
+	if (!fin && !fout && !reshape) return { error: "give fadeIn, fadeOut (seconds), type or bend" };
+	if ((fin && op.fadeIn < 0) || (fout && op.fadeOut < 0)) return { error: "fade lengths are seconds >= 0" };
+	var r = mtoPickOrAll(mtoEvents(t.track), op, op.track);
+	if (r.error) return r;
+	var s = mtoSplitAudio(r.picked);
+	if (!s.audio.length) return { error: "fades are for audio events; none of the picked events is audio" };
+	var audio = mtoAudioFunctions(context, ["createFadeIn", "createFadeOut"]);
+	if (!audio) return { error: "fades are not available here" };
+	var changed = [];
+	audio.executeImmediately = true;
+	for (var i = 0; i < s.audio.length; i++) {
+		var ev = s.audio[i].event, vc = ev.volumeCurve;
+		var before = mtoFadeInfo(ev, s.audio[i].number);
+		if (fin || reshape) audio.createFadeIn(ev, typeof op.type === "number" ? op.type : vc.fadeInType || 0, fin ? op.fadeIn : vc.fadeInLength || 0, typeof op.bend === "number" ? op.bend : vc.fadeInBend || 0);
+		if (fout || reshape) audio.createFadeOut(ev, typeof op.type === "number" ? op.type : vc.fadeOutType || 0, fout ? op.fadeOut : vc.fadeOutLength || 0, typeof op.bend === "number" ? op.bend : vc.fadeOutBend || 0);
+		changed.push({ before: before, after: mtoFadeInfo(ev, s.audio[i].number) });
+	}
+	audio.executeImmediately = false;
+	return { track: op.track, changed: changed, skipped: s.skipped };
+};
+
+// ---- shared copies (so-qh6.11) -------------------------------------------------------
+//
+// Seen on 5.5.2 (so-qh6.1): after Edit/Duplicate Shared, the two parts' ev.clip
+// was the same object; after a plain Duplicate it was not. Audio events cut from
+// one recording (split, or the same file placed twice) may share a clip too.
+
+// { track? }: groups of two or more events that share one clip, across every
+// track, or only the groups with an event on track.
+mtoOps.sharedCopies = function (context, op) {
+	var all = mtoAllTracks(context), seen = [], groups = [];
+	var only = typeof op.track === "string" ? op.track : null;
+	if (only) { var t = mtoTrack(context, only); if (t.error) return t; }
+	for (var i = 0; i < all.length; i++) {
+		var tr = all[i];
+		if (!tr.mediaType) continue;
+		var list = mtoEvents(tr);
+		for (var j = 0; j < list.length; j++) {
+			var clip = list[j].clip;
+			if (!clip) continue;
+			var at = -1;
+			for (var k = 0; k < seen.length; k++) if (seen[k] === clip) { at = k; break; }
+			if (at < 0) { seen.push(clip); groups.push([]); at = seen.length - 1; }
+			var info = mtoEventInfo(list[j], j + 1);
+			groups[at].push({ track: String(tr.name), number: info.number, name: info.name, start: info.start, end: info.end, kind: tr.mediaType === "Music" ? "instrument" : "audio" });
+		}
+	}
+	var out = [];
+	for (var g = 0; g < groups.length; g++) {
+		if (groups[g].length < 2) continue;
+		var mine = !only;
+		for (var m = 0; m < groups[g].length && !mine; m++) if (groups[g][m].track === only) mine = true;
+		if (mine) out.push({ kind: groups[g][0].kind, events: groups[g] });
+	}
+	return { groups: out };
+};
+
 // { track }: make it the focus track, where Edit/Paste puts the clipboard (the
 // track selection alone does not: pasting then made a new track).
 mtoOps.focusTrack = function (context, op) {

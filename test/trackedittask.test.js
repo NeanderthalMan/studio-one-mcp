@@ -557,3 +557,109 @@ test('addNoteFx without addNoteFX on the host is an error, not a call', () => {
   t.task.performEdit(s.context);
   assert.match(t.result().results[0].error, /Note FX cannot be added here/);
 });
+
+// ---- fades, crossfades and shared copies (so-qh6.6, so-qh6.11) -----------------------
+
+// takesSong with both takes as audio (Gtr 2-6 overlaps the take at 3-9 by 3 s) and the
+// Outro a part, and AudioFunctions with the crossfade calls Studio One's own scripts make.
+function fadesSong() {
+  const s = takesSong();
+  const gtr = s.tracks.find((x) => x.name === 'Gtr');
+  const vc = () => ({ level: 1, fadeInLength: 0, fadeOutLength: 0, fadeInType: 0, fadeOutType: 0, fadeInBend: 0, fadeOutBend: 0 });
+  gtr.events[0].volumeCurve = vc();
+  gtr.events[1].volumeCurve = vc();
+  const calls = [];
+  const audio = {
+    createCrossFade: (a, b) => { const o = a.endTime.seconds - b.startTime.seconds; a.volumeCurve.fadeOutLength = o; b.volumeCurve.fadeInLength = o; calls.push(['crossFade', a.name, b.name]); },
+    createCrossFades: (list, len) => { list[0].volumeCurve.fadeOutLength = len; list[1].volumeCurve.fadeInLength = len; calls.push(['crossFades', Array.from(list, (e) => e.name), len]); },
+    createFadeIn: (e, type, len, bend) => { Object.assign(e.volumeCurve, { fadeInType: type, fadeInLength: len, fadeInBend: bend }); calls.push(['fadeIn', e.name, type, len, bend]); },
+    createFadeOut: (e, type, len, bend) => { Object.assign(e.volumeCurve, { fadeOutType: type, fadeOutLength: len, fadeOutBend: bend }); calls.push(['fadeOut', e.name, type, len, bend]); },
+  };
+  s.context.functions.root.createFunctions = (n) => (n === 'AudioFunctions' ? audio : null);
+  return { ...s, calls, audio, gtr };
+}
+
+test('fades lists fade lengths and shapes, and which audio events overlap', () => {
+  const s = fadesSong();
+  s.gtr.events[0].volumeCurve.fadeOutLength = 3;
+  s.gtr.events[1].volumeCurve.fadeInLength = 3;
+  const [r] = runOn(s, [{ op: 'fades', track: 'Gtr' }]);
+  assert.deepEqual(r.events.map((e) => [e.number, e.fadeIn, e.fadeOut, e.fadeOutType]), [[1, 0, 3, 0], [2, 3, 0, 0]]);
+  assert.deepEqual(r.overlaps, [{ left: 1, right: 2, overlap: 3, leftFadeOut: 3, rightFadeIn: 3, crossfaded: true }]);
+  assert.deepEqual(r.skipped, [3]);
+});
+
+test('crossfade fits the overlap, or takes a length; type and bend reshape both sides; one call per pair', () => {
+  const s = fadesSong();
+  const [fit] = runOn(s, [{ op: 'crossfade', track: 'Gtr' }]);
+  assert.deepEqual(s.calls, [['crossFade', 'Gtr', 'A Minor 14:25:43']]);
+  assert.deepEqual(fit.pairs, [{ left: 1, right: 2, overlap: 3, leftFadeOut: 3, rightFadeIn: 3, crossfaded: true }]);
+  s.calls.length = 0;
+  const [sized] = runOn(s, [{ op: 'crossfade', track: 'Gtr', events: [1, 2], length: 0.5, type: 2, bend: 0.3 }]);
+  assert.deepEqual(s.calls, [
+    ['crossFades', ['Gtr', 'A Minor 14:25:43'], 0.5],
+    ['fadeOut', 'Gtr', 2, 0.5, 0.3],
+    ['fadeIn', 'A Minor 14:25:43', 2, 0.5, 0.3],
+  ]);
+  assert.deepEqual([sized.pairs[0].leftFadeOut, sized.pairs[0].rightFadeIn], [0.5, 0.5]);
+  assert.equal(s.audio.executeImmediately, false);
+});
+
+test('removing crossfades sets both sides to 0 and keeps their shapes', () => {
+  const s = fadesSong();
+  Object.assign(s.gtr.events[0].volumeCurve, { fadeOutLength: 3, fadeOutType: 1, fadeOutBend: 0.2 });
+  s.gtr.events[1].volumeCurve.fadeInLength = 3;
+  const [r] = runOn(s, [{ op: 'crossfade', track: 'Gtr', remove: true }]);
+  assert.deepEqual(s.calls, [['fadeOut', 'Gtr', 1, 0, 0.2], ['fadeIn', 'A Minor 14:25:43', 0, 0, 0]]);
+  assert.equal(r.pairs[0].crossfaded, false);
+});
+
+test('crossfade: no overlap, a bad length or no audio functions is an error and changes nothing', () => {
+  const s = fadesSong();
+  const r = runOn(s, [
+    { op: 'crossfade', track: 'Gtr', events: [1] },
+    { op: 'crossfade', track: 'Gtr', length: 0 },
+    { op: 'crossfade', track: 'Gtr', from: 30 },
+  ]);
+  assert.match(r[0].error, /no two picked audio events overlap/);
+  assert.match(r[1].error, /length must be more than 0/);
+  assert.match(r[2].error, /no event on the track matches/);
+  s.context.functions.root.createFunctions = () => ({ createFadeIn() {}, createFadeOut() {} });
+  assert.match(runOn(s, [{ op: 'crossfade', track: 'Gtr' }])[0].error, /crossfades are not available/);
+  assert.deepEqual(s.calls, []);
+});
+
+test('fadeEvents sets fade lengths on the picked audio events, keeps shapes, and skips parts', () => {
+  const s = fadesSong();
+  const [r, shape, none, parts] = runOn(s, [
+    { op: 'fadeEvents', track: 'Gtr', fadeIn: 0.25 },
+    { op: 'fadeEvents', track: 'Gtr', events: [2], type: 3 },
+    { op: 'fadeEvents', track: 'Gtr' },
+    { op: 'fadeEvents', track: 'Gtr', events: [3], fadeOut: 1 },
+  ]);
+  assert.deepEqual(r.changed.map((c) => [c.after.number, c.before.fadeIn, c.after.fadeIn]), [[1, 0, 0.25], [2, 0, 0.25]]);
+  assert.deepEqual(r.skipped, [3]);
+  assert.deepEqual(shape.changed[0].after, { number: 2, name: 'A Minor 14:25:43', start: 3, end: 9, fadeIn: 0.25, fadeInType: 3, fadeInBend: 0, fadeOut: 0, fadeOutType: 3, fadeOutBend: 0 });
+  assert.match(none.error, /give fadeIn, fadeOut/);
+  assert.match(parts.error, /none of the picked events is audio/);
+  assert.deepEqual(s.calls.filter(([k]) => k === 'fadeOut').length, 1, 'only the reshape touched fade-outs');
+});
+
+test('sharedCopies groups events with the same clip across tracks, or those with one on a track', () => {
+  const s = takesSong();
+  const clipA = { id: 'a' };
+  const gtr = s.tracks.find((x) => x.name === 'Gtr');
+  const vox = s.tracks.find((x) => x.name === 'Vox');
+  gtr.events[0].clip = clipA;
+  gtr.events[2].clip = clipA;
+  gtr.events[1].clip = { id: 'b' };
+  vox.events.push({ ...gtr.events[2], name: 'Outro copy', clip: clipA });
+  vox.mediaType = 'Music';
+  const [all, onVox, bad] = runOn(s, [{ op: 'sharedCopies' }, { op: 'sharedCopies', track: 'Vox' }, { op: 'sharedCopies', track: 'Bass' }]);
+  assert.equal(all.groups.length, 1);
+  assert.deepEqual(all.groups[0].events.map((e) => [e.track, e.number, e.kind]), [['Vox', 1, 'instrument'], ['Gtr', 1, 'audio'], ['Gtr', 3, 'audio']]);
+  assert.deepEqual(onVox.groups, all.groups);
+  assert.match(bad.error, /no track named Bass/);
+  delete vox.events[0].clip;
+  assert.deepEqual(runOn(s, [{ op: 'sharedCopies', track: 'Vox' }])[0].groups, []);
+});

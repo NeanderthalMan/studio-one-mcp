@@ -131,7 +131,7 @@ class Bridge {
 
     handle(op, args) {
         switch (op) {
-            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong", "instrumentParams", "noteFx", "channelSettings", "songKey"] };
+            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong", "instrumentParams", "noteFx", "channelSettings", "songKey", "timeEdit"] };
             case "channels": return this.fromComponent(c => c.channels());
             case "setChannel": return this.fromComponent(c => c.setChannel(args));
             case "command": return this.command(args);
@@ -155,6 +155,7 @@ class Bridge {
             case "deleteMarker": return this.deleteMarker(args);
             case "selectEvents": return this.selectEvents(args);
             case "setLoop": return this.setLoop(args);
+            case "timeEdit": return this.timeEdit(args);
             case "takes": return this.takes(args);
             case "save": return this.run("File", args.newVersion ? "Save New Version" : "Save");
             case "undo": return this.repeat("Edit", "Undo", args.steps);
@@ -984,6 +985,40 @@ class Bridge {
             done++;
         }
         return { done: done };
+    }
+
+    // Delete Time or Insert Silence between start and end (seconds or bars) on
+    // every track, with markers and arranger sections: Edit/Delete Time in Loop and
+    // Edit/Insert Silence in Loop take their range from the loop locators (Delete
+    // Time in Loop was seen to cut every track, section and marker on 5.5.2). The
+    // locators are set for the command and put back; neither opens a dialog.
+    timeEdit(args) {
+        const names = { deleteTime: "Delete Time in Loop", insertSilence: "Insert Silence in Loop" };
+        const name = names[args.action];
+        if (!name) return fail("action must be deleteTime or insertSilence");
+        if (args.start === undefined || args.end === undefined) return fail("start and end are required (seconds or bars)");
+        const tp = this.transportPanel();
+        if (!tp) return fail("no song open");
+        const ls = tp.findParameter("loopStart"), le = tp.findParameter("loopEnd");
+        if (!ls || !le || !has(ls, "setValue", "function") || !has(le, "setValue", "function")) return fail("the loop locators are not available");
+        if (this.transportState().playing) return fail("stop playback first");
+        const was = { start: ls.value, end: le.value };
+        // Start, end, start again: whichever locator Studio One holds back while the
+        // other is in the way is right on the second pass.
+        const setRange = (s, e) => {
+            for (const [p, v] of [[ls, s], [le, e], [ls, s]]) { const r = setTime(p, v); if (r) return r; }
+            return null;
+        };
+        const restore = () => { ls.setValue(was.start, true); le.setValue(was.end, true); ls.setValue(was.start, true); };
+        const bad = setRange(args.start, args.end);
+        if (bad) { restore(); return bad; }
+        const start = ls.value, end = le.value;
+        if (!(end > start)) { restore(); return fail("end must be after start"); }
+        const r = this.run("Edit", name);
+        restore();
+        if (isFail(r)) return r;
+        const round = x => Math.round(x * 1000) / 1000;
+        return { action: args.action, start: round(start), end: round(end), length: round(end - start) };
     }
 
     // start/end: seconds (number) or a bar position string like "9.1.1.0".
