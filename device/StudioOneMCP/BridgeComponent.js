@@ -271,16 +271,7 @@ class BridgeComponent extends PreSonus.ControlSurfaceComponent {
         return { name: slot.name, device: dev };
     }
 
-    paramInfo(p) {
-        return {
-            name: p.name,
-            value: p.value,
-            text: typeof p.string === "string" ? p.string : null,
-            min: p.min,
-            max: p.max,
-            normalized: typeof p.getNormalized === "function" ? p.getNormalized() : null,
-        };
-    }
+    paramInfo(p) { return paramView(p); }
 
     pluginParams(args) {
         const plug = this.pluginOf(args);
@@ -303,19 +294,8 @@ class BridgeComponent extends PreSonus.ControlSurfaceComponent {
         const p = plug.device.findParameter(String(args.param));
         if (!p) return { error: "no parameter " + args.param + " on " + plug.name + " (live_plugin_params lists them)" };
         const before = this.paramInfo(p);
-        if (args.text !== undefined) {
-            if (typeof p.fromString !== "function") return { error: "parameter " + args.param + " does not take text" };
-            p.fromString(String(args.text), true);
-        } else if (args.normalized !== undefined) {
-            if (typeof args.normalized !== "number" || args.normalized < 0 || args.normalized > 1) return { error: "normalized must be 0..1" };
-            if (typeof p.setNormalized !== "function") return { error: "parameter " + args.param + " has no normalised value" };
-            p.setNormalized(args.normalized, true);
-        } else if (args.value !== undefined) {
-            if (typeof p.setValue !== "function") return { error: "parameter " + args.param + " cannot be set" };
-            p.setValue(args.value, true);
-        } else {
-            return { error: "give one of text, normalized or value" };
-        }
+        const err = applyParam(p, args, String(args.param));
+        if (err) return { error: err };
         return { channel: args.channel, slot: args.slot, plugin: plug.name, param: String(args.param), before: before, after: this.paramInfo(p) };
     }
 
@@ -405,19 +385,8 @@ class BridgeComponent extends PreSonus.ControlSurfaceComponent {
         if (!got) return { error: "no parameter " + n + " on " + label + " (live_instrument_params lists them)" };
         const p = got.param;
         if (p) {
-            if (args.text !== undefined) {
-                if (typeof p.fromString !== "function") return { error: "parameter " + n + " does not take text" };
-                p.fromString(String(args.text), true);
-            } else if (args.normalized !== undefined) {
-                if (typeof args.normalized !== "number" || args.normalized < 0 || args.normalized > 1) return { error: "normalized must be 0..1" };
-                if (typeof p.setNormalized !== "function") return { error: "parameter " + n + " has no normalised value" };
-                p.setNormalized(args.normalized, true);
-            } else if (args.value !== undefined) {
-                if (typeof p.setValue !== "function") return { error: "parameter " + n + " cannot be set" };
-                p.setValue(args.value, true);
-            } else {
-                return { error: "give one of text, normalized or value" };
-            }
+            const err = applyParam(p, args, n);
+            if (err) return { error: err };
         } else {
             // Only the strip answers to this name: raw values only.
             if (args.value === undefined) return { error: "parameter " + n + " on " + label + " takes only value here (no text or normalised value)" };

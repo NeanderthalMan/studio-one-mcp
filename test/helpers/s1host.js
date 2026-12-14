@@ -52,7 +52,8 @@ export function fakeDocument({ title = 'Live Song', tracks = [], tempo = 120, sy
   const strParam = (name, value) => ({ name, value, min: 0, max: -1, string: value });
   const noteChannel = (t) => {
     const params = t.instrument ? { outputPort: strParam('outputPort', t.instrument.port), instrumentOutput: strParam('instrumentOutput', t.instrument.output) } : {};
-    return { label: t.channel || t.name, findParameter: (n) => params[n] || null };
+    const rack = t.noteFx ? noteFxRack(t.noteFx) : null;
+    return { label: t.channel || t.name, findParameter: (n) => params[n] || null, find: (n) => (n === 'Inserts' ? rack : null) };
   };
   const slots = new Map(synths.map((s, i) => {
     const presets = { findParameter: (n) => (n === 'presetName' ? strParam(n, s.preset) : null) };
@@ -116,12 +117,54 @@ export function fakeDocument({ title = 'Live Song', tracks = [], tempo = 120, sy
   };
 }
 
+// An instrument track's Note FX rack as 5.5.2 showed it (so-97c.1): the note
+// channel's "Inserts" folder, slots found by name Slot01, Slot02…, each with
+// "deviceName" and "bypass" parameters, a "Device" child with the plug-in's
+// parameters (fakePlugin spec), and interpretCommand("Device", "Remove").
+// list: [{ name, bypassed, params, key }] (key defaults to the starting
+// position and stays with the slot); the array is changed in place, so a test
+// sees removals.
+function noteFxRack(list) {
+  list.forEach((x, i) => { x.key = x.key || `Slot${String(i + 1).padStart(2, '0')}`; });
+  const keyOf = (x) => x.key;
+  const node = (x) => {
+    const device = fakePlugin(x.params || {});
+    const params = { deviceName: strParamOf('deviceName', x.name), bypass: { name: 'bypass', get value() { return x.bypassed ? 1 : 0; }, setValue(v) { x.bypassed = !!v; } } };
+    return {
+      findParameter: (n) => params[n] || null,
+      find: (n) => (n === 'Device' ? device : null),
+      interpretCommand: (cat, name) => {
+        if (cat !== 'Device' || name !== 'Remove' || x.refuseRemove) return 0;
+        list.splice(list.indexOf(x), 1);
+        return 1;
+      },
+      device,
+    };
+  };
+  const nodes = new Map();
+  return {
+    title: 'Note FX',
+    get numChildren() { return 2 + list.length; },
+    find: (k) => {
+      const x = list.find((y) => keyOf(y) === k);
+      if (!x) return null;
+      if (!nodes.has(x)) nodes.set(x, node(x));
+      return nodes.get(x);
+    },
+    list,
+  };
+}
+
+const strParamOf = (name, value) => ({ name, value, min: 0, max: -1, string: value });
+
 // Studio One's plug-in picker as 5.5.2 showed it: setCategory, then values min..max;
 // setValue(i) makes .string the name and getSelectedClass() the class id.
+// plugins: [{ name, id, category }], category "AudioEffect" when not given
+// ("AudioSynth" instruments, "MusicEffect" Note FX).
 function fakePluginMenu(plugins) {
   return {
     min: 0, max: -1, value: 0, string: '',
-    setCategory(cat) { this.list = cat === 'AudioEffect' ? plugins : []; this.max = this.list.length - 1; },
+    setCategory(cat) { this.list = plugins.filter((p) => (p.category || 'AudioEffect') === cat); this.max = this.list.length - 1; },
     setValue(i) { this.value = i; this.string = this.list[i]?.name ?? ''; },
     getSelectedClass() { return this.list[this.value]?.id ?? null; },
   };
