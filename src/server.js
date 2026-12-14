@@ -37,7 +37,7 @@ import { snapshot } from './snapshots.js';
 import { mixSnapshot } from './mixsnap.js';
 import { bounce } from './bounce.js';
 import { diffSongs } from './diff.js';
-import { gridBeats } from './grid.js';
+import { prepareNoteOps, SCALES } from './noteops.js';
 import { version } from './version.js';
 import { studioOneProfiles } from './paths.js';
 import { readDeviceConfig } from './setup/device.js';
@@ -250,12 +250,12 @@ const NOTE_FILTER = z
 
 server.tool(
   'live_edit_notes',
-  "Edit the notes of an instrument track's parts in the running Studio One, through the MCP Edit task (installed with the device). Operations run in order: transpose {semitones}, velocity {set 1-127 | add}, move {beats}, length {set beats | scale}, quantize {grid like 1/16, 1/8T (triplet) or 1/8. (dotted), strength 0-1; note starts only, Studio One's own quantize setting is left alone}, delete (needs a filter), add {notes: [{pitch, beat, length, velocity}]} (into the first part with notes; for an empty part or a particular one use live_add_notes or live_create_part). Each can take a filter (pitch, pitches, from/to beats). Beats are the ones live_notes reports. Returns what each operation touched and the notes afterwards. One live_undo per operation, usually; check with live_notes.",
+  "Edit the notes of an instrument track's parts in the running Studio One, through the MCP Edit task (installed with the device). Operations run in order: transpose {semitones}, velocity {set 1-127 | add}, move {beats}, length {set beats | scale | add beats}, quantize {grid like 1/16, 1/8T (triplet) or 1/8. (dotted), strength 0-1; note starts only, Studio One's own quantize setting is left alone}, delete (needs a filter), add {notes: [{pitch, beat, length, velocity}]} (into the first part with notes; for an empty part or a particular one use live_add_notes or live_create_part). Musical functions, after Studio One's own: humanize {timing beats or grid like 1/64, velocity 1-127, length beats: each a +- range; none given = Studio One's defaults, 1/64 note and 19; seed makes it repeatable, and the seed used is returned}, legato {mode legato (lengthen only, default) | overlapCorrection (shorten overlaps only) | both; overlap beats or grid, negative leaves a gap; notes starting together are a chord}, fixedLength {length: beats or grid like 1/16}, scale {root like C, F# or Bb with scaleType (default major), or pitchClasses, or neither for the song's key (transport key signature), else the editor's scale; direction nearest (default) | up | down; smart keeps neighbouring notes apart, as Studio One's intelligent Apply Scale}. Each can take a filter (pitch, pitches, from/to beats). Beats are the ones live_notes reports. Returns what each operation touched and the notes afterwards. One live_undo per operation, usually; check with live_notes.",
   {
     track: z.string(),
     ops: z.array(
       z.object({
-        op: z.enum(['transpose', 'velocity', 'move', 'length', 'quantize', 'delete', 'add']),
+        op: z.enum(['transpose', 'velocity', 'move', 'length', 'quantize', 'delete', 'add', 'humanize', 'legato', 'fixedLength', 'scale']),
         grid: z.union([z.string(), z.number()]).optional().describe('For quantize: "1/16", "1/8T" (triplet), "1/8." (dotted), or beats'),
         strength: z.number().optional().describe('For quantize: 0..1 (default 1)'),
         filter: NOTE_FILTER,
@@ -265,12 +265,25 @@ server.tool(
         beats: z.number().optional(),
         scale: z.number().optional(),
         notes: z.array(z.object({ pitch: z.number().int(), beat: z.number(), length: z.number(), velocity: z.number().int().optional() })).optional(),
+        timing: z.union([z.string(), z.number()]).optional().describe('For humanize: +- start range, beats or a grid like "1/64"'),
+        velocity: z.number().optional().describe('For humanize: +- velocity range, 1-127 units'),
+        length: z.union([z.string(), z.number()]).optional().describe('For fixedLength: the length; for humanize: +- length range. Beats or a grid like "1/16"'),
+        seed: z.number().int().optional().describe('For humanize: same seed, same result'),
+        mode: z.enum(['legato', 'overlapCorrection', 'both']).optional().describe('For legato (default legato)'),
+        overlap: z.union([z.string(), z.number()]).optional().describe('For legato: beats (or grid) past the next note; negative leaves a gap'),
+        root: z.union([z.string(), z.number().int()]).optional().describe('For scale: "C", "F#", "Bb" or 0-11'),
+        scaleType: z.enum(Object.keys(SCALES)).optional().describe('For scale, with root (default major)'),
+        pitchClasses: z.array(z.number().int().min(0).max(11)).optional().describe('For scale: the allowed pitch classes, 0 = C'),
+        direction: z.enum(['nearest', 'up', 'down']).optional().describe('For scale (default nearest)'),
+        smart: z.boolean().optional().describe('For scale: avoid snapping neighbouring notes onto one tone'),
       }),
     ),
   },
   guard(async ({ track, ops }) => {
-    const r = await call('editNotes', { track, ops: ops.map((o) => (o.op === 'quantize' ? { ...o, grid: gridBeats(o.grid) } : o)) });
+    const prepared = await prepareNoteOps(ops, () => call('songKey', {}));
+    const r = await call('editNotes', { track, ops: prepared.ops });
     for (const p of r.parts || []) for (const n of p.notes) if (typeof n.pitch === 'number') n.note = noteName(n.pitch);
+    if (prepared.keys.length) r.scaleKeys = prepared.keys;
     return r;
   }),
 );

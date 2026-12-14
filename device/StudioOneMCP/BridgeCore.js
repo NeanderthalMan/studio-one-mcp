@@ -131,7 +131,7 @@ class Bridge {
 
     handle(op, args) {
         switch (op) {
-            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong", "instrumentParams", "noteFx", "channelSettings"] };
+            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong", "instrumentParams", "noteFx", "channelSettings", "songKey"] };
             case "channels": return this.fromComponent(c => c.channels());
             case "setChannel": return this.fromComponent(c => c.setChannel(args));
             case "command": return this.command(args);
@@ -143,6 +143,7 @@ class Bridge {
             case "selectTrack": return this.selectTrack(args);
             case "notes": return this.notes(args);
             case "editNotes": return this.editNotes(args);
+            case "songKey": return this.songKey();
             case "trackTask": return this.trackTask(args);
             case "plugins": return this.plugins(args);
             case "addPlugin": return this.addPlugin(args);
@@ -790,6 +791,18 @@ class Bridge {
         if (res.error) return fail(res.error);
         const after = this.notes({ track: args.track });
         return { track: args.track, applied: res.applied, errors: res.errors, notesBefore: res.notesBefore, parts: isFail(after) ? null : after.parts };
+    }
+
+    // The song key, read only: the transport's KeySignature display (so-97c.3).
+    // Its parameters on 5.5.2: root, scale (0 none, 1 Major, 2 Minor), list
+    // (26 = "-", no key) and name (the key as text, A-flat with a flat sign). live_edit_notes' scale op uses it.
+    songKey() {
+        const tp = this.transportPanel();
+        if (!tp) return fail("no song open");
+        const ks = has(tp, "find", "function") ? tp.find("KeySignature") : null;
+        if (!ks || !has(ks, "findParameter", "function")) return fail("no key signature in this Studio One's transport");
+        const view = n => { const p = ks.findParameter(n); return p ? { value: p.value, text: String(p.string) } : null; };
+        return { root: view("root"), scale: view("scale"), list: view("list"), name: view("name") };
     }
 
     selectTrack(args) {
