@@ -93,6 +93,10 @@ export function setup({ tracks, noSong = false, markers = [0, 300], plugins = []
     const hit = e.find((x) => x.start < at && x.end > at);
     if (hit) { e.push({ name: hit.name, start: at, end: hit.end }); hit.end = at; }
   });
+  // Time edits act on the loop range; each records the range it saw.
+  const timeEdits = [];
+  for (const name of ['Delete Time in Loop', 'Insert Silence in Loop'])
+    undoable('Edit', name, () => { timeEdits.push([name, p.loopStart.value, p.loopEnd.value]); return { undo: () => timeEdits.pop(), redo: () => {} }; });
   const host = fakeHost({ commands, document: noSong ? null : doc, plugins });
   const { get } = loadCore({ host, config: { mailbox: MAILBOX } });
   const bridge = new (get('Bridge'))({ mailbox: MAILBOX }, null);
@@ -105,6 +109,6 @@ export function setup({ tracks, noSong = false, markers = [0, 300], plugins = []
     assert.equal(res.id, id);
     return res;
   };
-  return { host, doc, ask, marks };
+  return { host, doc, ask, marks, timeEdits };
 }
 

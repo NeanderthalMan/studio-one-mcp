@@ -276,3 +276,27 @@ test('notes: per part, pitch / velocity 0-127 / times / beats; audio events skip
   assert.deepEqual(plain(ask('notes', { track: 'Vox' }).result).parts, []);
   assert.match(ask('notes', { track: 'Nope' }).error, /no track named Nope/);
 });
+
+test('timeEdit runs Delete Time / Insert Silence in Loop over the range and puts the loop back', () => {
+  const { ask, doc, timeEdits } = setup();
+  doc.params.loopStart.value = 4;
+  doc.params.loopEnd.value = 12;
+  const del = plain(ask('timeEdit', { action: 'deleteTime', start: 20, end: 21.5 }).result);
+  assert.deepEqual(del, { action: 'deleteTime', start: 20, end: 21.5, length: 1.5 });
+  const ins = plain(ask('timeEdit', { action: 'insertSilence', start: '2.1.1.0', end: '3.1.1.0' }).result);
+  assert.deepEqual([ins.start, ins.end], [2, 4]);
+  assert.deepEqual(timeEdits, [['Delete Time in Loop', 20, 21.5], ['Insert Silence in Loop', 2, 4]]);
+  assert.deepEqual([doc.params.loopStart.value, doc.params.loopEnd.value], [4, 12], 'loop range put back');
+});
+
+test('timeEdit: bad action, missing or reversed range, or playing is an error and edits nothing', () => {
+  const { ask, doc, timeEdits } = setup();
+  assert.match(ask('timeEdit', { action: 'shuffle', start: 1, end: 2 }).error, /deleteTime or insertSilence/);
+  assert.match(ask('timeEdit', { action: 'deleteTime', start: 1 }).error, /start and end are required/);
+  assert.match(ask('timeEdit', { action: 'deleteTime', start: 5, end: 3 }).error, /end must be after start/);
+  assert.match(ask('timeEdit', { action: 'deleteTime', start: -1, end: 3 }).error, /time must be >= 0/);
+  assert.deepEqual([doc.params.loopStart.value, doc.params.loopEnd.value], [0, 16]);
+  doc.params.start.value = 1;
+  assert.match(ask('timeEdit', { action: 'deleteTime', start: 1, end: 2 }).error, /stop playback first/);
+  assert.deepEqual(timeEdits, []);
+});
