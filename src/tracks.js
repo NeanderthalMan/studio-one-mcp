@@ -5,6 +5,7 @@
 //  - Track/Group Selected Tracks opens a name dialog, so grouping is not offered.
 
 import { manyToSeconds } from './time.js';
+import { trackDelay } from './channelsettings.js';
 
 const hex = (rgb) => `#${(rgb & 0xffffff).toString(16).padStart(6, '0')}`;
 export const toArgb = (color) => {
@@ -57,9 +58,12 @@ export async function trackTask(call, op) {
   return r;
 }
 
-export async function trackEdit(call, { track, action, name, color, to, folder, create, numbered, before, after, instrument, port }) {
+export async function trackEdit(call, { track, action, name, color, to, folder, create, numbered, before, after, instrument, port, ms }) {
   const t = await findTrack(call, track);
   switch (action) {
+    // The inspector's Delay (ms), through setTrackDelay in the bridge: one undo step (5.5.2).
+    case 'delay':
+      return trackDelay(call, { track, ms });
     case 'instrument': {
       // Which instrument in the rack an instrument track plays (connectTrackWithInstrument,
       // as Studio One's own Add Instrument Track does). Checked by reading the track back.

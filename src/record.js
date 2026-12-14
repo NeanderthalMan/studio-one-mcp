@@ -7,6 +7,8 @@
 // that state (checked on Transport/Click, whose state is readable). So record
 // modes are set, and reported as set, but cannot be read back.
 
+import { trackInput } from './channelsettings.js';
+
 export const RECORD_MODES = {
   replace: 'Record Mode Replace',
   loopTakes: 'Loop Record Takes',
@@ -37,6 +39,9 @@ export async function recordSetup(call, args = {}) {
   // Validate the punch arguments before changing anything.
   if (args.punch !== undefined && !PUNCH[args.punch]) throw new Error(`punch must be one of ${Object.keys(PUNCH).join(', ')}`);
   if ((args.punchFrom === undefined) !== (args.punchTo === undefined)) throw new Error('give both punchFrom and punchTo (the punch range is the loop range)');
+  if (args.input !== undefined && args.track === undefined) throw new Error('input needs track (the audio track whose input to set)');
+  // The track's input first: it fails cleanly on a bad name before anything else changes.
+  const input = args.track !== undefined ? { trackInput: await trackInput(call, { track: args.track, input: args.input }) } : {};
   const metro = {};
   for (const k of ['click', 'precount', 'preroll', 'precountBars']) if (args[k] !== undefined) metro[k] = args[k];
   const modes = {};
@@ -52,6 +57,7 @@ export async function recordSetup(call, args = {}) {
   const wantPunch = args.punch !== undefined || args.punchFrom !== undefined || args.punchTo !== undefined;
   const punch = wantPunch ? await setPunch(call, args) : { autopunch: (await call('song')).transport.autopunch };
   return {
+    ...input,
     metronome,
     punch,
     ...(Object.keys(set).length ? { recordModesSet: set, note: 'Record modes cannot be read back from Studio One; these were set, not confirmed.' } : {}),
