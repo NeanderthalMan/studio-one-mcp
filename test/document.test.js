@@ -186,6 +186,69 @@ test('plugins: names from the plug-in picker (duplicates once), filtered; addPlu
   assert.match(ask('addPlugin', { channel: 'Gtr', plugin: 'Pro EQ' }).error, /ambiguous/);
 });
 
+// ---- Note FX (so-i6d) -----------------------------------------------------------------
+
+function noteFxSong() {
+  const input = { name: 'Input Filter', params: { loKey: { value: 48, max: 127 }, hiVel: { value: 10000, max: 10000, unit: '%' } } };
+  const arp = { name: 'Arpeggiator', bypassed: true, params: { playRate: { value: 3, max: 12 } } };
+  const plugins = [{ name: 'Pro EQ', id: '{EQ}' }, { name: 'Input Filter', id: '{A7E3529F}', category: 'MusicEffect' }];
+  const s = setup({
+    plugins,
+    tracks: [
+      { name: 'Vox' },
+      { name: 'Keys', mediaType: 'Music', noteFx: [input, arp] },
+      { name: 'Lead', mediaType: 'Music', noteFx: [] },
+      { name: 'Twin', mediaType: 'Music', noteFx: [] },
+      { name: 'Twin', mediaType: 'Music', noteFx: [] },
+    ],
+  });
+  return { ...s, input, arp };
+}
+
+test('plugins kind note lists the MusicEffect category (Note FX); the others stay apart', () => {
+  const { ask } = noteFxSong();
+  assert.deepEqual(plain(ask('plugins', { kind: 'note' }).result).plugins, ['Input Filter']);
+  assert.deepEqual(plain(ask('plugins', {}).result).plugins, ['Pro EQ']);
+});
+
+test('noteFx lists each instrument track\'s Note FX rack by slot, or one track\'s', () => {
+  const { ask } = noteFxSong();
+  const keys = plain(ask('noteFx', { track: 'Keys' }).result);
+  assert.deepEqual(keys, [{ track: 'Keys', inserts: [
+    { slot: 0, key: 'Slot01', name: 'Input Filter', bypassed: false },
+    { slot: 1, key: 'Slot02', name: 'Arpeggiator', bypassed: true },
+  ] }]);
+  assert.deepEqual(plain(ask('noteFx', {}).result).map((r) => [r.track, r.inserts.length]), [['Keys', 2], ['Lead', 0], ['Twin', 0], ['Twin', 0]]);
+  assert.match(ask('noteFx', { track: 'Vox' }).error, /Vox is not an instrument track/);
+  assert.match(ask('noteFx', { track: 'Nope' }).error, /no track named Nope/);
+  assert.match(ask('noteFx', { track: 'Twin' }).error, /ambiguous/);
+});
+
+test('noteFxParams and setNoteFxParam reach the slot\'s Device; unknown names and slots are errors', () => {
+  const { ask } = noteFxSong();
+  const r = plain(ask('noteFxParams', { track: 'Keys', slot: 0, names: ['loKey', 'nope'] }).result);
+  assert.deepEqual([r.plugin, r.params.map((p) => [p.name, p.value, p.max]), r.missing], ['Input Filter', [['loKey', 48, 127]], ['nope']]);
+  const set = plain(ask('setNoteFxParam', { track: 'Keys', slot: 0, param: 'loKey', value: 60 }).result);
+  assert.deepEqual([set.before.value, set.after.value, set.plugin], [48, 60, 'Input Filter']);
+  assert.equal(plain(ask('setNoteFxParam', { track: 'Keys', slot: 0, param: 'loKey', normalized: 0 }).result).after.value, 0);
+  assert.match(ask('setNoteFxParam', { track: 'Keys', slot: 0, param: 'loKey', normalized: 2 }).error, /normalized must be 0..1/);
+  assert.match(ask('setNoteFxParam', { track: 'Keys', slot: 0, param: 'loKey' }).error, /give one of text, normalized or value/);
+  assert.match(ask('setNoteFxParam', { track: 'Keys', slot: 0, param: 'swing', value: 1 }).error, /no parameter swing on Input Filter/);
+  assert.match(ask('noteFxParams', { track: 'Keys', slot: 5, names: [] }).error, /no Note FX in slot 5 on Keys \(slots 0..1\)/);
+  assert.match(ask('noteFxParams', { track: 'Lead', slot: 0, names: [] }).error, /its Note FX rack is empty/);
+});
+
+test('setNoteFxBypass flips the slot\'s bypass; removeNoteFx runs Device/Remove on that slot only', () => {
+  const { ask, arp } = noteFxSong();
+  assert.deepEqual(plain(ask('setNoteFxBypass', { track: 'Keys', slot: 1, bypassed: false }).result), { track: 'Keys', slot: 1, plugin: 'Arpeggiator', before: true, after: false });
+  assert.equal(arp.bypassed, false);
+  assert.deepEqual(plain(ask('removeNoteFx', { track: 'Keys', slot: 0 }).result), { track: 'Keys', slot: 0, plugin: 'Input Filter', executed: true });
+  assert.deepEqual(plain(ask('noteFx', { track: 'Keys' }).result)[0].inserts, [{ slot: 0, key: 'Slot02', name: 'Arpeggiator', bypassed: false }], 'the slot left keeps its key and is numbered from 0');
+  arp.refuseRemove = true;
+  assert.equal(plain(ask('removeNoteFx', { track: 'Keys', slot: 0 }).result).executed, false);
+  assert.match(ask('removeNoteFx', { track: 'Vox', slot: 0 }).error, /not an instrument track/);
+});
+
 test('metronome: read, set booleans and precount bars, validate range', () => {
   const { ask } = setup();
   assert.deepEqual(plain(ask('metronome', {}).result), { click: true, precount: false, preroll: false, precountBars: 1 });

@@ -90,12 +90,27 @@ export function remoteMap(file) {
   return map;
 }
 
+// The PreSonus Note FX and their parameter names, from Studio One 5.5.2's
+// Plugins/musiceffects.bundle/Contents/Resources/remotepages/*.xml (the Note FX
+// are not in the remote-control map). Built in, so they are known wherever the
+// server runs. Input Filter's were read and set live (so-97c.1).
+export const NOTE_FX_PARAMS = {
+  Arpeggiator: ['playMode', 'playRate', 'swing', 'gateTime', 'velocity', 'octaveRange', 'pattern.patternLength', 'velocityMode', 'holdMode', 'pattern.patternActive', 'pattern.selectSteps'],
+  Chorder: ['chorder.transpose', 'chorder.loKey', 'chorder.hiKey', 'chorder.learnInputPitch', 'chorder.autofill', 'chorder.filterOutsideRange', 'chorder.learnMode', 'chorder.playLearnChord', 'chorder.clear', 'chorder.clearAll', 'chorder.copy', 'chorder.paste'],
+  Repeater: ['musicalDelay', 'timeFreq', 'repeatpattern.stepCount', 'repeatpattern.baseVelocity', 'repeatpattern.velocityCurve', 'repeatpattern.baseGate', 'repeatpattern.gateCurve', 'repeatpattern.pitchScaling', 'tempoSync', 'useNoteVelocity', 'repeatpattern.individualPitch', 'repeatpattern.individualVelocity'],
+  'Input Filter': ['loKey', 'hiKey', 'loVel', 'hiVel'],
+};
+
 // Every parameter name we can find for a plug-in (by the name live_inserts shows).
 // Presets are read from folders named after the plug-in (<root>/<vendor>/<name>),
 // at most `maxPresets` of them.
 export function pluginParamNames(pluginName, { roots = presetRoots(), maps = remoteMapFiles(), maxPresets = 8 } = {}) {
   const names = new Set();
   const sources = [];
+  if (Object.hasOwn(NOTE_FX_PARAMS, pluginName)) {
+    NOTE_FX_PARAMS[pluginName].forEach((n) => names.add(n));
+    sources.push('built-in Note FX names');
+  }
   for (const f of maps) {
     const got = remoteMap(f).get(pluginName);
     if (got?.length) {

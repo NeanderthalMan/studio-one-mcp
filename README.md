@@ -56,6 +56,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_inserts` / `live_bypass_insert` | Plug-ins on each channel (slot, name, bypassed), and bypass one slot or the whole rack. |
 | `live_sends` / `live_set_send` | Each channel's sends (destination name, level 0..1 and in dB, mute), and set a level or mute. |
 | `live_plugin_params` / `live_set_plugin_param` | A plug-in's parameters (value, display text like `"2.0:1"`, range, normalised value), and set one by display text, normalised value or raw value. Studio One cannot list a plug-in's parameters, so names come from its presets and Studio One's remote-control map, which covers the PreSonus plug-ins. For other plug-ins, pass the names. |
+| Note FX: `rack: "notefx"` on `live_inserts`, `live_add_plugin`, `live_bypass_insert`, `live_plugin_params`, `live_set_plugin_param`; `live_plugins` with `kind: "note"`; `live_remove_note_fx` | Note FX on an instrument track (Arpeggiator, Chorder, Repeater, Input Filter), with `channel` naming the track: list them, add one by name (one undo removes it), bypass one, and read or set its parameters (Arpeggiator `playRate`, Input Filter `loKey`…; the names come built in). `live_plugins` with `kind: "note"` lists what this Studio One offers, and the PreSonus Note FX this edition does not include, which are refused by name. `live_remove_note_fx` removes one through the slot's own Remove command. Needs the device reinstalled (`npm run install-device`) and Studio One restarted. |
 | `live_instrument_params` / `live_set_instrument_param` | The parameters of the instrument a track plays (Presence glide, mono, LFO depth; Mai Tai filter…), by track name, and set one by display text, normalised value or raw value. Studio One shows scripts only the selected track's instrument, so these select the track and leave it selected. Names are the ones the instrument lists, plus any its presets know; pass `params` for exact names. Needs the device reinstalled (`npm run install-device`) and Studio One restarted. |
 | `live_mix_snapshot` | Save the whole mix under a name (every channel's volume, pan, mute, solo, monitoring and send levels, per song), restore it later, or list them. Restore sets only what differs. Record-arm and automation mode are not included. |
 | `live_plugin_snapshot` | Save a plug-in's current settings under a name, and restore them onto the same kind of plug-in on any channel. A stand-in for presets: Studio One's preset commands act on the focused editor window and store through dialogs. |
@@ -331,7 +332,7 @@ A command with no declared arguments (`findCommand(...).arguments` is empty) alw
 | Track presets | Studio One 5.5 has none. They arrived in Studio One 6. | so-1jo.3 |
 | Freeze and unfreeze tracks | Transform to Rendered Audio takes no arguments and gets its options from a dialog. A `.song` edit cannot render audio. `live_bounce` is the nearest route. | so-1jo.4 |
 | Pipeline XT hardware inserts | Pipeline Mono and Stereo are not in this install's plug-in list (edition). | so-d4c.9 |
-| Arpeggiator, Chorder, Repeater (Note FX) | `addNoteFX` returns null and the Note FX menu lists only Input Filter. The bundle is installed, so an edition or licence gate looks likely. | so-i6d |
+| Arpeggiator, Chorder, Repeater (Note FX) | `addNoteFX` returns null and the Note FX menu lists only Input Filter. The bundle is installed, so an edition or licence gate looks likely. The Note FX tools refuse them by name with that reason, and work on any Note FX the install offers. | so-i6d |
 | Video track | Professional only. This install has no Video commands, and `ActiveDocument/Video` is null. | so-ciz.6 |
 | Scratch Pads | Professional only. The commands are absent at runtime. | so-ciz.5 |
 | Project page (mastering, album sequencing, DDP) | Professional only. New Project, Make DDP Image and Switch To Project are absent. | so-tzz.2 |
@@ -372,7 +373,7 @@ The Professional-only items were never probed on a Professional install, so whet
 | A live send to an existing bus, without reopening | MixerEditFunctions has no addSend or send target, and the send slot has no destination parameter. `live_reload_song` with `sends` is the route. | so-1rqwl |
 | Track timebase and play mode, live | Both can be read but not set: assigning `timeFormat` is ignored, and no set call exists. The `.song` route needs a saved sample song. Delay and layers work live. | so-1jo.2 |
 | Creating an edit group | Group Selected Tracks opens a name dialog. Suspending works live. The `.song` format needs a saved sample song. | so-1jo.5 |
-| Removing a Note FX | No script call removes one. Undo removes a fresh insert. | so-i6d |
+| Removing a Note FX, checked | No edit function removes one, and undo removes a fresh insert. `live_remove_note_fx` uses the slot's `Device/Remove` command, which removed an audio insert in the mixer survey (so-9jm.1), but it has not yet been run on a Note FX, and whether undo restores it is unknown. | so-i6d |
 
 ## Prior art
 

@@ -1,5 +1,5 @@
 // More operations for the MCP Track Edit task (included by McpTrackEdit.js):
-// track order, instrument tracks, plug-ins and FX sends, events, arranger
+// track order, instrument tracks, plug-ins, Note FX and FX sends, events, arranger
 // sections, markers and time signatures. Each op is mtoOps[name](context, op)
 // and returns the fields of its result; failures are { error }.
 //
@@ -209,6 +209,27 @@ mtoOps.addInstrumentTrack = function (context, op) {
 	if (!track) return { error: "Studio One did not add the track" };
 	if (!slot) return { error: "the track was added but " + p.name + " was not", track: String(track.name) };
 	return { track: String(track.name), instrument: p.name, connected: !!connected, channel: track.channel && typeof track.channel.label === "string" ? track.channel.label : null };
+};
+
+// { track, plugin }: a Note FX (by name, from live_plugins kind "note") on an
+// instrument track, through MusicPartFunctions.addNoteFX(track, false, classID),
+// the call Studio One's own Insert Note FX task makes. Seen on 5.5.2 (so-97c.1):
+// it returns the new slot ("Slot01"), and one undo removes it; for a Note FX this
+// edition does not include it returns null and changes nothing.
+mtoOps.addNoteFx = function (context, op) {
+	var t = mtoTrack(context, op.track);
+	if (t.error) return t;
+	if (t.track.mediaType !== "Music") return { error: op.track + " is not an instrument track (only instrument tracks have Note FX)" };
+	var p = mtoPluginClass(op.plugin, "MusicEffect");
+	if (p.error) return { error: "no Note FX named " + op.plugin };
+	var root = context.functions ? context.functions.root : null;
+	var mp = mtoFn(root, "createFunctions") ? root.createFunctions("MusicPartFunctions") : null;
+	if (!mtoFn(mp, "addNoteFX")) return { error: "Note FX cannot be added here" };
+	mp.executeImmediately = true;
+	var slot = mp.addNoteFX(t.track, false, String(p.cls));
+	mp.executeImmediately = false;
+	if (!slot) return { error: "Studio One did not add " + p.name + " (addNoteFX refused it: this Studio One edition may not include it)" };
+	return { track: op.track, added: p.name, key: typeof slot.name === "string" ? slot.name : null };
 };
 
 // The instrument rack in order: [{ slot, number, name }]. Slots are found by name

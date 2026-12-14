@@ -131,7 +131,7 @@ class Bridge {
 
     handle(op, args) {
         switch (op) {
-            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong", "instrumentParams"] };
+            case "ping": return { pong: true, session: this.session, time: Date.now(), build: this.config.build || null, features: ["closeSong", "instrumentParams", "noteFx"] };
             case "channels": return this.fromComponent(c => c.channels());
             case "setChannel": return this.fromComponent(c => c.setChannel(args));
             case "command": return this.command(args);
@@ -171,6 +171,11 @@ class Bridge {
             case "setAutomation": return this.fromComponent(c => c.setAutomation(args));
             case "pluginParams": return this.fromComponent(c => c.pluginParams(args));
             case "setPluginParam": return this.fromComponent(c => c.setPluginParam(args));
+            case "noteFx": return this.noteFx(args);
+            case "noteFxParams": return this.noteFxParams(args);
+            case "setNoteFxParam": return this.setNoteFxParam(args);
+            case "setNoteFxBypass": return this.setNoteFxBypass(args);
+            case "removeNoteFx": return this.removeNoteFx(args);
             case "instrumentParams": return this.fromComponent(c => c.instrumentParams(args));
             case "setInstrumentParam": return this.fromComponent(c => c.setInstrumentParam(args));
             case "eval": return this.evaluate(args);
@@ -424,7 +429,8 @@ class Bridge {
     // the plug-in). Added this way it is not on the undo stack, and scripts have no
     // way to remove a plug-in, so removing one is by hand.
 
-    // category: "AudioEffect" (default) or "AudioSynth" (instruments).
+    // category: "AudioEffect" (default), "AudioSynth" (instruments) or
+    // "MusicEffect" (Note FX: the category Studio One's own Insert Note FX task uses).
     pluginMenu(category) {
         if (!Host.Classes || !has(Host.Classes, "createInstance", "function")) return null;
         const menu = Host.Classes.createInstance("Host:PlugInMenuParam");
@@ -434,7 +440,7 @@ class Bridge {
     }
 
     plugins(args) {
-        const menu = this.pluginMenu(args.kind === "instrument" ? "AudioSynth" : "AudioEffect");
+        const menu = this.pluginMenu(PLUGIN_CATEGORIES[args.kind] || "AudioEffect");
         if (!menu) return fail("the plug-in list is not available");
         const names = [];
         for (let i = menu.min; i <= menu.max; i++) {
@@ -483,6 +489,115 @@ class Bridge {
         if (!ins.insertDeviceClass(cls)) return fail("Studio One did not add " + name);
         const rack = this.fromComponent(c => c.inserts({ channel: args.channel }));
         return { channel: args.channel, added: name, inserts: isFail(rack) || !rack.length ? null : rack[0].inserts };
+    }
+
+    // ---- Note FX on instrument tracks -------------------------------------------
+    //
+    // Seen on 5.5.2 (so-97c.1, 2026-12-14): an instrument track's channel has an
+    // Inserts folder titled "Note FX" (channel.find("Inserts"), also
+    // channel.Inserts): the track's Note FX rack. Its slots are found by name,
+    // Slot01, Slot02…, each with "deviceName" and "bypass" parameters and a
+    // "Device" child that holds the plug-in's parameters, as an audio insert's
+    // does. Adding one goes through the MCP Track Edit task (addNoteFx), which
+    // puts it on the undo stack. Slots are numbered from 0 in rack order, like
+    // live_inserts numbers an audio channel's.
+
+    // { track, rack, slots } for the instrument track `name`, or a failure.
+    noteFxRack(name) {
+        const list = trackList();
+        if (!list) return fail("no song open");
+        const hits = uniqueTracks(list).filter(t => String(t.name) === String(name));
+        if (hits.length !== 1) return fail(hits.length ? "track name is ambiguous: " + name : "no track named " + name);
+        const t = hits[0];
+        if (!has(t, "mediaType", "string") || t.mediaType !== "Music") return fail(name + " is not an instrument track (only instrument tracks have Note FX)");
+        const rack = noteFxFolder(t);
+        if (!rack) return fail(name + " has no Note FX rack");
+        return { track: t, rack: rack, slots: noteFxSlots(rack) };
+    }
+
+    // { track, slot } -> the rack plus that slot, or a failure.
+    noteFxSlot(args) {
+        const r = this.noteFxRack(args.track);
+        if (isFail(r)) return r;
+        const s = r.slots.filter(x => x.slot === args.slot)[0];
+        if (!s) return fail("no Note FX in slot " + args.slot + " on " + args.track + (r.slots.length ? " (slots 0.." + (r.slots.length - 1) + ")" : " (its Note FX rack is empty)"));
+        return { rack: r.rack, slots: r.slots, slot: s };
+    }
+
+    // { track? }: one instrument track's Note FX, or every instrument track's.
+    noteFx(args) {
+        if (args.track !== undefined) {
+            const r = this.noteFxRack(args.track);
+            if (isFail(r)) return r;
+            return [{ track: String(args.track), inserts: r.slots.map(slotView) }];
+        }
+        const list = trackList();
+        if (!list) return fail("no song open");
+        const out = [];
+        for (const t of uniqueTracks(list)) {
+            if (!has(t, "mediaType", "string") || t.mediaType !== "Music") continue;
+            const rack = noteFxFolder(t);
+            if (rack) out.push({ track: String(t.name), inserts: noteFxSlots(rack).map(slotView) });
+        }
+        return out;
+    }
+
+    noteFxDevice(args) {
+        const r = this.noteFxSlot(args);
+        if (isFail(r)) return r;
+        const dev = has(r.slot.node, "find", "function") ? r.slot.node.find("Device") : null;
+        if (!dev || !has(dev, "findParameter", "function")) return fail("cannot reach the Note FX in slot " + args.slot + " on " + args.track);
+        return { name: r.slot.name, device: dev };
+    }
+
+    // { track, slot, names }: as pluginParams, for a Note FX.
+    noteFxParams(args) {
+        const plug = this.noteFxDevice(args);
+        if (isFail(plug)) return plug;
+        const names = Array.isArray(args.names) ? args.names : [];
+        const params = [];
+        const missing = [];
+        for (const n of names) {
+            const p = plug.device.findParameter(String(n));
+            if (p) params.push(paramView(p));
+            else missing.push(String(n));
+        }
+        return { track: args.track, slot: args.slot, plugin: plug.name, params: params, missing: missing };
+    }
+
+    // { track, slot, param, and one of text | normalized | value }.
+    setNoteFxParam(args) {
+        const plug = this.noteFxDevice(args);
+        if (isFail(plug)) return plug;
+        const p = plug.device.findParameter(String(args.param));
+        if (!p) return fail("no parameter " + args.param + " on " + plug.name + " (live_plugin_params lists them)");
+        const before = paramView(p);
+        const err = applyParam(p, args, String(args.param));
+        if (err) return fail(err);
+        return { track: args.track, slot: args.slot, plugin: plug.name, param: String(args.param), before: before, after: paramView(p) };
+    }
+
+    // { track, slot, bypassed }: the slot's own "bypass" parameter.
+    setNoteFxBypass(args) {
+        const r = this.noteFxSlot(args);
+        if (isFail(r)) return r;
+        const p = has(r.slot.node, "findParameter", "function") ? r.slot.node.findParameter("bypass") : null;
+        if (!p || !has(p, "setValue", "function")) return fail("the Note FX in slot " + args.slot + " on " + args.track + " has no bypass switch");
+        const before = !!p.value;
+        p.setValue(args.bypassed ? 1 : 0, true);
+        return { track: args.track, slot: args.slot, plugin: r.slot.name, before: before, after: !!p.value };
+    }
+
+    // { track, slot }: the slot's Device/Remove command, which removed an audio
+    // insert in the mixer survey (so-9jm.1). Nothing else is run around it: a
+    // check-only sweep of many commands just before it was followed by a modal
+    // dialog there. The server lists the rack again to see whether it went.
+    removeNoteFx(args) {
+        const r = this.noteFxSlot(args);
+        if (isFail(r)) return r;
+        if (!has(r.slot.node, "interpretCommand", "function")) return fail("this Studio One has no way to remove a Note FX from a script; live_undo right after adding one removes it");
+        const done = r.slot.node.interpretCommand("Device", "Remove");
+        return { track: args.track, slot: args.slot, plugin: r.slot.name, executed: !!done };
     }
 
     // Note edits through the "MCP Edit" task (device/EditTasks): the request goes
@@ -888,6 +1003,65 @@ function paramString(obj, name) {
     const p = obj && has(obj, "findParameter", "function") ? obj.findParameter(name) : null;
     return p && p.string !== undefined && p.string !== null && String(p.string) !== "" ? String(p.string) : null;
 }
+
+// Plug-in categories of Host:PlugInMenuParam, by live_plugins kind.
+const PLUGIN_CATEGORIES = { effect: "AudioEffect", instrument: "AudioSynth", note: "MusicEffect" };
+
+// A plug-in parameter as the tools show it: value, display text, range, normalised.
+function paramView(p) {
+    return {
+        name: p.name,
+        value: p.value,
+        text: typeof p.string === "string" ? p.string : null,
+        min: p.min,
+        max: p.max,
+        normalized: has(p, "getNormalized", "function") ? p.getNormalized() : null,
+    };
+}
+
+// Set a plug-in parameter from exactly one of args.text (display text, e.g.
+// "4.0:1", "C3"), args.normalized (0..1) or args.value (raw). Returns null, or
+// why it was not set.
+function applyParam(p, args, name) {
+    if (args.text !== undefined) {
+        if (!has(p, "fromString", "function")) return "parameter " + name + " does not take text";
+        p.fromString(String(args.text), true);
+    } else if (args.normalized !== undefined) {
+        if (typeof args.normalized !== "number" || args.normalized < 0 || args.normalized > 1) return "normalized must be 0..1";
+        if (!has(p, "setNormalized", "function")) return "parameter " + name + " has no normalised value";
+        p.setNormalized(args.normalized, true);
+    } else if (args.value !== undefined) {
+        if (!has(p, "setValue", "function")) return "parameter " + name + " cannot be set";
+        p.setValue(args.value, true);
+    } else {
+        return "give one of text, normalized or value";
+    }
+    return null;
+}
+
+// An instrument track's Note FX rack (its channel's "Inserts" folder), or null.
+function noteFxFolder(track) {
+    const ch = track && has(track, "channel", "object") ? track.channel : null;
+    if (!ch) return null;
+    const rack = has(ch, "find", "function") ? ch.find("Inserts") : (has(ch, "Inserts", "object") ? ch.Inserts : null);
+    return rack && has(rack, "find", "function") ? rack : null;
+}
+
+// The rack's slots in order: [{ slot (from 0), key ("Slot01"), name, bypassed, node }].
+// Found by name; a slot removed from the middle may leave a gap in the keys.
+function noteFxSlots(rack) {
+    const out = [];
+    for (let i = 1; i <= 32; i++) {
+        const key = "Slot" + (i < 10 ? "0" : "") + i;
+        const node = rack.find(key);
+        if (!node) continue;
+        const bp = has(node, "findParameter", "function") ? node.findParameter("bypass") : null;
+        out.push({ slot: out.length, key: key, name: paramString(node, "deviceName"), bypassed: bp ? !!bp.value : null, node: node });
+    }
+    return out;
+}
+
+function slotView(s) { return { slot: s.slot, key: s.key, name: s.name, bypassed: s.bypassed }; }
 
 // The instrument an instrument track plays, from its note channel (5.5.2):
 // "outputPort" reads "<instrument input> - <rack number> - <instance name>"

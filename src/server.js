@@ -15,6 +15,7 @@ import { listSongs, resolveSong, songFolder } from './library.js';
 import { bridgeStatus, call } from './bridge.js';
 import { midiPort } from './midi.js';
 import { pluginParamNames } from './plugins.js';
+import { notePlugins, addNoteFx, noteFxParams, removeNoteFx, noteFxBridge } from './notefx.js';
 import { instrumentParams, setInstrumentParam } from './instrumentparams.js';
 import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets, loadSounds } from './instruments.js';
 import { songMixer, mixEdit, fileMixEdit } from './mixfile.js';
@@ -484,25 +485,38 @@ server.tool(
   }),
 );
 
+// Which rack the plug-in tools act on: a mixer channel's inserts, or an
+// instrument track's Note FX (Arpeggiator, Chorder, Repeater, Input Filter).
+const RACK = z
+  .enum(['inserts', 'notefx'])
+  .optional()
+  .describe('"inserts" (default): a mixer channel\'s plug-ins. "notefx": an instrument track\'s Note FX; channel is then the instrument track\'s name');
+// Bridge calls for Note FX: an older device's "unknown op" says to reinstall.
+const nfx = noteFxBridge(call);
+
 server.tool(
   'live_inserts',
-  'Plug-ins on each mixer channel of the running Studio One (or one channel): slot, plug-in name, bypassed; plus the channel\'s bypass-all switch.',
-  { channel: z.string().optional() },
-  guard((a) => call('inserts', a)),
+  'Plug-ins on each mixer channel of the running Studio One (or one channel): slot, plug-in name, bypassed; plus the channel\'s bypass-all switch. With rack "notefx": the Note FX on each instrument track (or the one named in channel), with slot, key ("Slot01"), name and bypassed.',
+  { channel: z.string().optional(), rack: RACK },
+  guard(({ rack, ...a }) => (rack === 'notefx' ? nfx('noteFx', a.channel === undefined ? {} : { track: a.channel }) : call('inserts', a))),
 );
 
 server.tool(
   'live_plugins',
-  'The plug-ins installed in the running Studio One, by name (PreSonus, VST and AU), optionally filtered: audio effects (default; the names live_add_plugin and live_add_send take) or instruments (kind "instrument"; the names live_add_instrument_track takes).',
-  { filter: z.string().optional(), kind: z.enum(['effect', 'instrument']).optional() },
-  guard((a) => call('plugins', a, { timeoutMs: 10000 })),
+  'The plug-ins installed in the running Studio One, by name (PreSonus, VST and AU), optionally filtered: audio effects (default; the names live_add_plugin and live_add_send take), instruments (kind "instrument"; the names live_add_instrument_track takes) or Note FX (kind "note"; the names live_add_plugin takes with rack "notefx"). For Note FX it also lists, as unavailable, the PreSonus Note FX this Studio One edition does not offer.',
+  { filter: z.string().optional(), kind: z.enum(['effect', 'instrument', 'note']).optional() },
+  guard((a) => (a.kind === 'note' ? notePlugins(call, a) : call('plugins', a, { timeoutMs: 10000 }))),
 );
 
 server.tool(
   'live_add_plugin',
-  "Add a plug-in by name (from live_plugins) to a channel's inserts in the running Studio One. Returns the channel's inserts afterwards. One live_undo removes it (the add goes through the MCP Track Edit task).",
-  { channel: z.string().describe('Exact channel label'), plugin: z.string().describe('Plug-in name, e.g. "Pro EQ", "Compressor", "Room Reverb"') },
-  guard((a) => addPlugin(call, a)),
+  "Add a plug-in by name (from live_plugins) to a channel's inserts in the running Studio One, or with rack \"notefx\" a Note FX (live_plugins kind \"note\", e.g. \"Arpeggiator\", \"Input Filter\") to an instrument track. Returns the rack afterwards. One live_undo removes it (the add goes through the MCP Track Edit task). A PreSonus Note FX that this Studio One edition does not include is refused with that reason.",
+  {
+    channel: z.string().describe('Exact channel label; with rack "notefx", the instrument track name'),
+    plugin: z.string().describe('Plug-in name, e.g. "Pro EQ", "Compressor", "Room Reverb"; a Note FX for rack "notefx"'),
+    rack: RACK,
+  },
+  guard(({ rack, ...a }) => (rack === 'notefx' ? addNoteFx(nfx, { track: a.channel, plugin: a.plugin }) : addPlugin(call, a))),
 );
 
 server.tool(
@@ -778,9 +792,13 @@ server.tool(
 
 server.tool(
   'live_bypass_insert',
-  'Bypass or un-bypass one plug-in slot on a channel in the running Studio One (slot number from live_inserts), or the whole insert rack with slot "all".',
-  { channel: z.string(), slot: z.union([z.number().int(), z.literal('all')]), bypassed: z.boolean() },
-  guard((a) => call('setInsertBypass', a)),
+  'Bypass or un-bypass one plug-in slot on a channel in the running Studio One (slot number from live_inserts), or the whole insert rack with slot "all". With rack "notefx": one Note FX slot on an instrument track (channel is the track name).',
+  { channel: z.string(), slot: z.union([z.number().int(), z.literal('all')]), bypassed: z.boolean(), rack: RACK },
+  guard(({ rack, ...a }) => {
+    if (rack !== 'notefx') return call('setInsertBypass', a);
+    if (a.slot === 'all') throw new Error('slot "all" is for a mixer channel\'s inserts; bypass Note FX one slot at a time');
+    return nfx('setNoteFxBypass', { track: a.channel, slot: a.slot, bypassed: a.bypassed });
+  }),
 );
 
 server.tool(
@@ -799,14 +817,16 @@ server.tool(
 
 server.tool(
   'live_plugin_params',
-  "Parameters of one plug-in on a channel in the running Studio One (slot from live_inserts): name, value, display text (e.g. \"2.0:1\", \"-12.0 dB\"), range and normalised value. Studio One cannot list a plug-in's parameters, so names come from its presets and Studio One's remote-control map; this works for PreSonus plug-ins. For others, pass the names in `params`.",
+  "Parameters of one plug-in on a channel in the running Studio One (slot from live_inserts): name, value, display text (e.g. \"2.0:1\", \"-12.0 dB\"), range and normalised value. Studio One cannot list a plug-in's parameters, so names come from its presets and Studio One's remote-control map; this works for PreSonus plug-ins. For others, pass the names in `params`. With rack \"notefx\": a Note FX on an instrument track (channel is the track name; Arpeggiator playRate, Input Filter loKey…).",
   {
     channel: z.string(),
     slot: z.number().int(),
     filter: z.string().optional().describe('Only parameters whose name contains this (e.g. "comp", "freq")'),
     params: z.array(z.string()).optional().describe('Exact parameter names to read instead of the discovered ones'),
+    rack: RACK,
   },
-  guard(async ({ channel, slot, filter, params }) => {
+  guard(async ({ channel, slot, filter, params, rack: which }) => {
+    if (which === 'notefx') return noteFxParams(nfx, { track: channel, slot, filter, params });
     const rack = (await call('inserts', { channel }))[0];
     const plug = rack && rack.inserts.find((i) => i.slot === slot);
     if (!plug) throw new Error(`no plug-in in slot ${slot} on ${channel}`);
@@ -823,7 +843,7 @@ server.tool(
 
 server.tool(
   'live_set_plugin_param',
-  'Set one plug-in parameter on a channel in the running Studio One (names from live_plugin_params). Give exactly one of: text, as Studio One displays it (e.g. "4.0:1", "-12 dB", "Standard"); normalized, 0..1; or value, the raw value within its min..max. Returns before/after; to revert, set the "before" value.',
+  'Set one plug-in parameter on a channel in the running Studio One (names from live_plugin_params). Give exactly one of: text, as Studio One displays it (e.g. "4.0:1", "-12 dB", "Standard", "C3"); normalized, 0..1; or value, the raw value within its min..max. Returns before/after; to revert, set the "before" value. With rack "notefx": a Note FX parameter on an instrument track (channel is the track name).',
   {
     channel: z.string(),
     slot: z.number().int(),
@@ -831,12 +851,24 @@ server.tool(
     text: z.string().optional(),
     normalized: z.number().optional(),
     value: z.number().optional(),
+    rack: RACK,
   },
-  guard((a) => {
+  guard(({ rack, ...a }) => {
     const given = ['text', 'normalized', 'value'].filter((k) => a[k] !== undefined);
     if (given.length !== 1) throw new Error('give exactly one of text, normalized or value');
+    if (rack === 'notefx') {
+      const { channel, ...rest } = a;
+      return nfx('setNoteFxParam', { track: channel, ...rest });
+    }
     return call('setPluginParam', a);
   }),
+);
+
+server.tool(
+  'live_remove_note_fx',
+  'Remove one Note FX from an instrument track in the running Studio One (slot from live_inserts with rack "notefx"), through the slot\'s own Device/Remove command; the rack is listed again to check it went. Returns the Note FX left. Whether live_undo brings it back is not yet known, so read its parameters first if they matter (live_plugin_params). Right after live_add_plugin, live_undo is the sure way to take a Note FX off.',
+  { track: z.string().describe('Instrument track name'), slot: z.number().int() },
+  guard((a) => removeNoteFx(nfx, a)),
 );
 
 server.tool(

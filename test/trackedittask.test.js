@@ -10,12 +10,13 @@ const pkg = (f) => readFileSync(fileURLToPath(new URL(`../device/EditTasks/packa
 const source = pkg('McpTrackEdit.js');
 const MAILBOX = 'file:///mb/';
 
-// plugins: [{ name, id }] for the plug-in picker (Host:PlugInMenuParam), effects only.
+// plugins: [{ name, id, category }] for the plug-in picker (Host:PlugInMenuParam);
+// category "AudioEffect" when not given ("MusicEffect" for Note FX).
 function load({ plugins = [] } = {}) {
   const files = new Map();
   const menu = {
     min: 0, max: -1, value: 0, string: '', list: [],
-    setCategory(cat) { this.list = cat === 'AudioEffect' ? plugins : []; this.max = this.list.length - 1; },
+    setCategory(cat) { this.list = plugins.filter((p) => (p.category || 'AudioEffect') === cat); this.max = this.list.length - 1; },
     setValue(i) { this.value = i; this.string = this.list[i]?.name ?? ''; },
     getSelectedClass() { return this.list[this.value]?.id ?? null; },
   };
@@ -512,4 +513,47 @@ test('setInstrument refuses audio tracks, unknown or ambiguous instruments, and 
   assert.deepEqual(s.connected, []);
   const refused = runRack([{ op: 'setInstrument', track: 'Keys', instrument: 'Mai Tai' }], { connect: () => 0 });
   assert.equal(refused.results[0].connected, false);
+});
+
+// ---- Note FX (so-i6d) -----------------------------------------------------------------
+//
+// MusicPartFunctions.addNoteFX(track, false, classID), as Studio One's own Insert
+// Note FX task calls it: the new slot back, or null for a Note FX this edition
+// does not include (5.5.2, so-97c.1).
+test('addNoteFx adds a MusicEffect by class id to an instrument track; refusals and wrong targets are errors', () => {
+  const t = load({ plugins: [{ name: 'Input Filter', id: '{IF}', category: 'MusicEffect' }, { name: 'Arpeggiator', id: '{ARP}', category: 'MusicEffect' }, { name: 'Pro EQ', id: '{EQ}' }] });
+  const s = rackSong();
+  const added = [];
+  const parts = {
+    executeImmediately: false,
+    addNoteFX: (track, flag, cls) => { added.push([track.name, flag, cls, parts.executeImmediately]); return cls === '{IF}' ? { name: 'Slot01' } : null; },
+  };
+  const make = s.context.functions.root.createFunctions;
+  s.context.functions.root.createFunctions = (n) => (n === 'MusicPartFunctions' ? parts : make(n));
+  t.request([
+    { op: 'addNoteFx', track: 'Keys', plugin: 'input filter' },
+    { op: 'addNoteFx', track: 'Keys', plugin: 'Arpeggiator' },
+    { op: 'addNoteFx', track: 'Vox', plugin: 'Input Filter' },
+    { op: 'addNoteFx', track: 'Keys', plugin: 'Pro EQ' },
+    { op: 'addNoteFx', track: 'Nope', plugin: 'Input Filter' },
+  ]);
+  t.task.performEdit(s.context);
+  const r = t.result().results;
+  assert.deepEqual(r[0], { op: 'addNoteFx', track: 'Keys', added: 'Input Filter', key: 'Slot01' });
+  assert.match(r[1].error, /Studio One did not add Arpeggiator .*edition/);
+  assert.match(r[2].error, /Vox is not an instrument track/);
+  assert.match(r[3].error, /no Note FX named Pro EQ/);
+  assert.match(r[4].error, /no track named Nope/);
+  assert.deepEqual(added, [['Keys', false, '{IF}', true], ['Keys', false, '{ARP}', true]], 'executeImmediately on while adding');
+  assert.equal(parts.executeImmediately, false);
+});
+
+test('addNoteFx without addNoteFX on the host is an error, not a call', () => {
+  const t = load({ plugins: [{ name: 'Input Filter', id: '{IF}', category: 'MusicEffect' }] });
+  const s = rackSong();
+  const make = s.context.functions.root.createFunctions;
+  s.context.functions.root.createFunctions = (n) => (n === 'MusicPartFunctions' ? {} : make(n));
+  t.request([{ op: 'addNoteFx', track: 'Keys', plugin: 'Input Filter' }]);
+  t.task.performEdit(s.context);
+  assert.match(t.result().results[0].error, /Note FX cannot be added here/);
 });
