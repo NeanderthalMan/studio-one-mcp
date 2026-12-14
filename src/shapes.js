@@ -95,10 +95,14 @@ export function vibrato(notes, { controller = 1, minLength = 1, delay = 0.5, rat
 }
 
 // Scoop: start `semitones` below and bend up to 0 over `beats` from the note start.
+// Studio One draws a straight line between points, so the drop to -semitones is
+// a step at the note start (a 0 point, then the low one at the same beat), not a
+// slide down through the end of the note before.
 export function scoop(notes, { semitones = 1, beats = 0.25, curve = 'log', ...sel } = {}) {
   const pts = [];
   for (const n of pick(notes, sel, 'start')) {
     const len = Math.min(beats, n.length);
+    pts.push({ beat: round(n.beat), value: 0 });
     pts.push(...ramp({ from: -Math.abs(semitones), to: 0, start: n.beat, end: n.beat + len, curve, step: len / 6 }));
   }
   return pts;
@@ -128,10 +132,11 @@ export function mergePoints(existing, added) {
     else spans.push((cur = [p.beat, p.beat]));
   }
   const inSpan = (b) => spans.some(([s, e]) => b >= s - 1e-6 && b <= e + 1e-6);
+  // Two points at one beat are a step (Studio One writes every MIDI controller
+  // change that way), so only an old point inside a new span goes; the sort is
+  // stable, so the new points keep their own order.
   const kept = existing.filter((p) => !inSpan(p.beat));
-  const out = [...kept, ...added].sort((a, b) => a.beat - b.beat);
-  // One value per beat: the later (added) wins.
-  return out.filter((p, i) => i === out.length - 1 || Math.abs(out[i + 1].beat - p.beat) > 1e-6);
+  return [...kept, ...added].sort((a, b) => a.beat - b.beat);
 }
 
 // Build one shape's points from a spec and the part's notes.
@@ -141,7 +146,7 @@ export function shapePoints(spec, notes) {
     case 'vibrato': return vibrato(notes, spec);
     case 'scoop': return scoop(notes, spec);
     case 'fall': return fall(notes, spec);
-    case 'points': return (spec.points || []).map((p) => ({ beat: round(p.beat), value: p.value }));
+    case 'points': return [...(spec.points || [])].sort((a, b) => a.beat - b.beat).map((p) => ({ beat: round(p.beat), value: p.value }));
     default: throw new Error(`unknown shape ${spec.shape}: use ramp, vibrato, scoop, fall or points`);
   }
 }

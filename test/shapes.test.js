@@ -45,7 +45,9 @@ test('scoop bends from -semitones up to 0 at each chosen note start', () => {
   const p = scoop(notes, { semitones: 2, beats: 0.25, notes: 'phrase-start' });
   // phrase starts: the first note (nothing before it) and the 64 after the gap
   assert.deepEqual(p.filter((x) => x.value === -2).map((x) => x.beat), [0, 4.5]);
-  assert.deepEqual(p.filter((x) => x.value === 0).map((x) => x.beat), [0.25, 4.75]);
+  // 0 at the note start, then -2 at the same beat: a step down, not a slide
+  assert.deepEqual(p.filter((x) => x.value === 0).map((x) => x.beat), [0, 0.25, 4.5, 4.75]);
+  assert.deepEqual(p.slice(0, 2), [{ beat: 0, value: 0 }, { beat: 0, value: -2 }]);
 });
 
 test('fall bends down off phrase ends and resets after', () => {
@@ -64,6 +66,12 @@ test('mergePoints replaces what the new shape covers instead of stacking', () =>
   const out = mergePoints(old, [{ beat: 0.5, value: 99 }, { beat: 1.25, value: 98 }]);
   assert.deepEqual(out.map((x) => x.beat), [0, 0.5, 1.25, 8]);
   // 1 sits inside the new span 0.5..1.25 so it goes; 0 is outside it and stays
+});
+
+test('mergePoints keeps an existing step (two points at one beat) outside the new span', () => {
+  const old = [{ beat: 2, value: 10 }, { beat: 2, value: 90 }, { beat: 8, value: 0 }];
+  const out = mergePoints(old, [{ beat: 5, value: 1 }]);
+  assert.deepEqual(out.map((x) => [x.beat, x.value]), [[2, 10], [2, 90], [5, 1], [8, 0]]);
 });
 
 test('laneOf and clampLane', () => {

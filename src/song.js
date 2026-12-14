@@ -205,9 +205,10 @@ function readEvent(ev, t, media) {
   const perf = ev.attrs.clipID ? media.get(ev.attrs.clipID)?.performance : null;
   if (perf && Array.isArray(perf.events)) {
     const offset = num(ev.attrs.offset);
+    // Studio One leaves `start` out of a note at clip beat 0 (ccprobe.song).
     out.notes = perf.events
-      .filter((n) => typeof n.pitch === 'number' && n.start >= offset && n.start < offset + length)
-      .map((n) => ({ pitch: n.pitch, velocity: Math.round(num(n.velocity) * 127), ...t.span(start + n.start - offset, num(n.length)) }));
+      .filter((n) => typeof n.pitch === 'number' && num(n.start) >= offset && num(n.start) < offset + length)
+      .map((n) => ({ pitch: n.pitch, velocity: Math.round(num(n.velocity) * 127), ...t.span(start + num(n.start) - offset, num(n.length)) }));
     return out;
   }
   // Note/controller events and anything else we don't model: pass numeric attrs through.
