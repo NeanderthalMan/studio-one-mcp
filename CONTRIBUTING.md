@@ -61,6 +61,13 @@ asks, or `npm run install-device -- --allow-eval`) and probe on a scratch song. 
 If you can only test on one Studio One version or OS, say which in the PR. That
 is useful information, not a weakness.
 
+## Agent tools (`tools/s10p/`)
+
+`tools/s10p/bin/` holds commands for the AI sessions that work on this repo, such
+as `s10p-songs`, which lists and fetches real saved songs from the Mac that runs
+Studio One. They are not part of the npm package. `tools/s10p/README.md`
+documents each one, and their tests run with `npm test`.
+
 ## Pull requests
 
 - Keep each PR to one thing, and include tests.
