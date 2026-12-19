@@ -1,0 +1,162 @@
+#!/usr/bin/env node
+/**
+ * `s10p-songs` — the Mac's saved Studio One songs, from either machine, in one call.
+ *
+ *     s10p-songs list [--since <date|Nd|Nh>] [--root <dir>]... [--json]
+ *         one line per song, newest first: mtime, size, path on the Mac
+ *     s10p-songs get <song> [--out <dir>] [--root <dir>]...
+ *         copies the .song here and prints the local path
+ *     s10p-songs get <song> --entry <path-in-archive>
+ *         prints that entry (e.g. Devices/audioiomanager.xml) on stdout
+ *     s10p-songs get <song> --entries
+ *         prints the archive's entry names
+ *
+ * <song> is a file name with or without `.song` (`ccprobe`), a unique part of a name or
+ * path, or a path on the Mac (absolute or `~/...`). Spaces and quotes in it need nothing
+ * more than the quoting your own shell wants. See tools/s10p/README.md (### s10p-songs)
+ * for the search roots, the environment variables and what went wrong before this.
+ *
+ * Exit codes: 0 done. 1 no such song, file or entry. 2 bad usage, or a name that
+ * matches several songs (they are listed). 3 the Mac could not be reached.
+ *
+ * @grant write: get copies a .song from the Mac into a local directory (--out, else the temp dir); nothing on the Mac is ever written
+ */
+import { parseArgs } from 'node:util';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { openSongArchive } from '../../../src/song.js';
+import {
+  songRoots, listSongs, fetchSong, pickSong, pickEntry, parseSince, formatTime, formatSize, Unreachable, UNREACHABLE, macHost,
+} from '../lib/macsongs.js';
+
+const USAGE = `usage:
+  s10p-songs list [--since <YYYY-MM-DD|Nd|Nh>] [--root <dir on the Mac>]... [--json]
+  s10p-songs get <song> [--entry <path-in-archive> | --entries] [--out <dir>] [--root <dir>]...`;
+
+const say = (s) => process.stderr.write(`s10p-songs: ${s}\n`);
+process.stdout.on('error', (e) => {
+  if (e.code === 'EPIPE') process.exit(0);
+  throw e;
+});
+
+function fail(code, msg) {
+  if (msg) say(msg);
+  process.exit(code);
+}
+
+function rootWarnings({ dangling, absent }, explicit) {
+  for (const d of dangling) say(`${d.root} links to ${d.target}, which is not there (drive not mounted?) — nothing under it is listed`);
+  if (explicit) for (const a of absent) say(`${a} does not exist on the Mac`);
+}
+
+async function list(opts) {
+  let since = null;
+  if (opts.since !== undefined) {
+    since = parseSince(opts.since);
+    if (since === null) fail(2, `--since ${JSON.stringify(opts.since)}: want YYYY-MM-DD, an ISO date, or Nd / Nh`);
+  }
+  const { roots, explicit } = songRoots(opts.root);
+  const found = await listSongs(roots);
+  const songs = since === null ? found.songs : found.songs.filter((s) => s.mtime >= since);
+  if (opts.json) {
+    const out = {
+      songs: songs.map((s) => ({ mtime: new Date(s.mtime).toISOString(), size: s.size, path: s.path })),
+      roots,
+      notMounted: found.dangling,
+      missing: found.absent,
+    };
+    process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+    return;
+  }
+  rootWarnings(found, explicit);
+  for (const s of songs) process.stdout.write(`${formatTime(s.mtime)}  ${formatSize(s.size).padStart(5)}  ${s.path}\n`);
+  if (!songs.length) say(`no .song files${since === null ? '' : ' that new'} under ${roots.join(', ')}`);
+}
+
+// A path on the Mac is taken as given; anything else is looked up under the roots.
+async function resolveSong(query, opts) {
+  if (query.includes('/')) return query;
+  const { roots, explicit } = songRoots(opts.root);
+  const found = await listSongs(roots);
+  const pick = pickSong(found.songs, query);
+  if (pick.song) {
+    if (pick.others.length) say(`${pick.others.length + 1} songs are called ${basename(pick.song.path)}; using the newest (the others: ${pick.others.map((s) => s.path).join(', ')})`);
+    return pick.song.path;
+  }
+  if (pick.ambiguous) {
+    for (const s of pick.ambiguous) process.stderr.write(`  ${formatTime(s.mtime)}  ${s.path}\n`);
+    fail(2, `${JSON.stringify(query)} matches ${pick.ambiguous.length} songs (above) — use more of the name, or the path`);
+  }
+  rootWarnings(found, explicit);
+  fail(1, `no song matching ${JSON.stringify(query)} under ${roots.join(', ')}${explicit ? '' : ' (--root to look elsewhere)'}`);
+}
+
+async function get(query, opts) {
+  if (opts.entry !== undefined && opts.entries) fail(2, '--entry and --entries do not go together');
+  const path = await resolveSong(query, opts);
+  const got = await fetchSong(path);
+  if (got.error) fail(1, got.error);
+  const bytes = got.bytes;
+  say(`${path} (${formatSize(bytes.length)}, from ${macHost()})`);
+
+  if (opts.entry === undefined && !opts.entries) {
+    const dir = resolve(opts.out || join(tmpdir(), 's10p-songs'));
+    mkdirSync(dir, { recursive: true });
+    const local = join(dir, basename(path));
+    writeFileSync(local, bytes);
+    process.stdout.write(`${local}\n`);
+    return;
+  }
+
+  let archive;
+  try {
+    archive = openSongArchive(null, bytes);
+  } catch (e) {
+    fail(1, `${path} is not a readable .song (zip): ${e.message}`);
+  }
+  if (opts.entries) {
+    process.stdout.write(`${archive.names.join('\n')}\n`);
+    return;
+  }
+  const pick = pickEntry(archive.names, opts.entry);
+  if (pick.ambiguous) fail(2, `--entry ${opts.entry} matches ${pick.ambiguous.join(', ')}`);
+  if (pick.none) {
+    const near = pick.near.length ? ` Close: ${pick.near.join(', ')}.` : '';
+    fail(1, `no entry ${opts.entry} in ${basename(path)}.${near} --entries lists them all.`);
+  }
+  process.stdout.write(Buffer.from(archive.raw(pick.name)));
+}
+
+async function main() {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      allowPositionals: true,
+      options: {
+        since: { type: 'string' },
+        root: { type: 'string', multiple: true, default: [] },
+        json: { type: 'boolean' },
+        entry: { type: 'string' },
+        entries: { type: 'boolean' },
+        out: { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+  } catch (e) {
+    fail(2, `${e.message}\n${USAGE}`);
+  }
+  const { values: opts, positionals: [verb, ...rest] } = parsed;
+  if (opts.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return;
+  }
+  if (verb === 'list' && !rest.length) return list(opts);
+  if (verb === 'get' && rest.length === 1) return get(rest[0], opts);
+  fail(2, USAGE);
+}
+
+main().catch((e) => {
+  if (e instanceof Unreachable) fail(UNREACHABLE, e.message);
+  fail(1, e.stack || String(e));
+});
