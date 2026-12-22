@@ -69,13 +69,14 @@ export async function closeSong(call, song, { wait = sleep, status = bridgeStatu
   return false;
 }
 
-async function waitForSong(call, fileUrl, { wait, openTimeoutMs }) {
+// Wait until the bridge answers with the song at fileUrl (or one `match` accepts).
+export async function waitForSong(call, fileUrl, { wait = sleep, openTimeoutMs = 90000, match = (s) => s.fileUrl === fileUrl } = {}) {
   const until = Date.now() + openTimeoutMs;
   while (Date.now() < until) {
     await wait(2000);
     try {
       const s = await call('song', {}, { timeoutMs: 3000 });
-      if (s && s.fileUrl === fileUrl) return true;
+      if (s && match(s)) return true;
     } catch {
       // not open yet
     }

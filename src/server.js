@@ -24,6 +24,7 @@ import { songControllers, controllerEdit, fileControllerEdit } from './controlle
 import { songEnvelopes, envelopeEdit, fileEnvelopeEdit } from './envelopes.js';
 import { songIo, ioEdit, fileIoEdit } from './audioio.js';
 import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
+import { openSong, newSong, closeActiveSong, listTemplates } from './songfiles.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
 import { tempo } from './tempo.js';
 import { trackEdit, addBus, trackTask, addInstrumentTrack, addPlugin, addFxSend, createPart, addNotes } from './tracks.js';
@@ -796,6 +797,55 @@ server.tool(
       : null;
     return liveEditSong(call, edit);
   }),
+);
+
+// ---- open, new, switch, close (so-ciz.2) ------------------------------------------
+// Studio One's File/Open and File/New Song only open dialogs, so songs are opened
+// by handing the .song to the OS (macOS `open`, Windows `start`), new songs are
+// copied from a template's song file, and closing is the bridge's deferred close.
+
+const openByName = async ({ song }) => {
+  const { path, otherMatches } = resolveSong(song);
+  return { ...(await openSong(call, path)), ...(otherMatches.length ? { otherMatches } : {}) };
+};
+
+server.tool(
+  'live_open_song',
+  'Open a song in Studio One by title or .song path, or switch to it when it is already open in another tab (Studio One brings an open song forward). Waits until the bridge answers with that song (up to 90 s) and returns its title and the song that was active before. Songs already open stay open. macOS and Windows only.',
+  { song: z.string().describe('Song title, part of one (newest match wins), or absolute path to a .song file') },
+  guard(openByName),
+);
+
+server.tool(
+  'live_switch_song',
+  'Make another song that is open in Studio One the active one, so the live_* tools work on it. Studio One has no scriptable list of open songs and no way to pick one, so this opens the song again by path, which brings the open one forward (the same call as live_open_song; a song that was not open is opened).',
+  { song: z.string().describe('Song title, part of one, or absolute path to a .song file') },
+  guard(openByName),
+);
+
+server.tool(
+  'song_templates',
+  "List Studio One's song templates (the user's from ~/Documents/Studio One/templates, then the factory ones in the app, or $STUDIO_ONE_TEMPLATES), each with the song file it is made from. Pass a name to live_new_song.",
+  { query: z.string().optional().describe('Case-insensitive substring of the template name') },
+  guard(({ query }) => listTemplates({ query })),
+);
+
+server.tool(
+  'live_new_song',
+  "Create a new song from a template and open it in Studio One: copies the template's song into <Songs>/<title>/<title>.song with the new title (File/New Song cannot be scripted past its dialog), then opens it as live_open_song does. Refuses a title whose song folder already exists. The template is a name from song_templates, or a .songtemplate, .data or .song path (a .song is copied as it is, so its audio still points at the original song's Media folder). Song Setup (sample rate, length) comes from the template. With open: false the song is only written.",
+  {
+    title: z.string().describe('Title of the new song; also its folder and file name'),
+    template: z.string().describe('Template name (from song_templates), or a .songtemplate/.data/.song path'),
+    open: z.boolean().optional().describe('Open it in Studio One (default true)'),
+  },
+  guard(({ title, template, open = true }) => newSong(call, { title, template, open })),
+);
+
+server.tool(
+  'live_close_song',
+  'Close the song open in Studio One safely: refuses while recording, stops the transport, saves it when it has changes (save: true, the default), then closes it through the bridge (deferred: File/Close run from a script crashed Studio One) and waits until it has gone. With save: false a song with unsaved changes is refused, not closed, because Studio One would stop on its "Save changes?" dialog. Returns the closed song and the song active afterwards, if another is open.',
+  { save: z.boolean().optional().describe('Save changes before closing (default true)') },
+  guard(({ save = true }) => closeActiveSong(call, { save })),
 );
 
 // ---- Song Setup audio I/O (so-2cc8q) ----------------------------------------------
