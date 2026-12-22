@@ -1,7 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate';
 import { readSong, summarizeSong } from '../src/song.js';
-import { fixture } from './helpers/fixtures.js';
+import { audioFileInfo, importAudio, fileImportAudio, liveImportAudio } from '../src/audioimport.js';
+import { fixture, writeWav, writeAiff } from './helpers/fixtures.js';
+import { fakeStudioOne } from './helpers/studioone.js';
 
 test('tempo, time signature and metadata', () => {
   const s = readSong(fixture());
@@ -85,4 +91,118 @@ test('insert settings from the saved preset; automation mode and envelopes with 
   const sum = summarizeSong(s);
   assert.deepEqual(sum.automation, ['Vox/Volume: 2 points']);
   assert.equal(sum.tracks.find((t) => t.name === 'Vox').automation, 'read');
+});
+
+// ---- importing audio onto tracks (so-ooa.2) ------------------------------------------
+
+const audioDir = () => mkdtempSync(join(tmpdir(), 's1audio-'));
+
+test('audioFileInfo reads WAV and AIFF headers without the audio', () => {
+  const dir = audioDir();
+  assert.deepEqual(audioFileInfo(writeWav(join(dir, 'a.wav'), { channels: 2, sampleRate: 48000, bits: 24, frames: 1000 })), { format: 'wav', frameCount: 1000, numChannels: 2, sampleRate: 48000, bitDepth: 24 });
+  assert.deepEqual(audioFileInfo(writeAiff(join(dir, 'b.aif'))), { format: 'aiff', numChannels: 2, frameCount: 48000, bitDepth: 24, sampleRate: 48000 });
+  writeFileSync(join(dir, 'c.mp3'), 'ID3 nope');
+  assert.throws(() => audioFileInfo(join(dir, 'c.mp3')), /not a WAV or AIFF/);
+});
+
+test('importAudio puts a clip in the pool and an event on the active take, sized through the tempo map', () => {
+  const path = fixture();
+  // 3 s from bar 8 (beat 28, 14 s): 2 s at 120 bpm reach beat 32, the last 1 s at 60 bpm is 1 beat.
+  const wav = writeWav(join(audioDir(), 'Loop 1.wav'), { frames: 3 * 44100 });
+  const { buffer, imported } = importAudio(readFileSync(path), { file: wav, track: 'vox', position: '8' }, { path });
+  assert.deepEqual([imported.track, imported.name, imported.start.beats, imported.start.bar, imported.lengthBeats, imported.lengthSeconds], ['Vox', 'Loop 1', 28, 8, 5, 3]);
+  assert.deepEqual(imported.format, { type: 'wav', sampleRate: 44100, channels: 1, bitDepth: 16, frames: 132300 });
+  assert.equal(imported.overlaps, undefined, 'it ends at beat 33; take2 starts at 34');
+  const s = readSong(path, { buffer });
+  const vox = s.tracks.find((t) => t.name === 'Vox');
+  assert.deepEqual(vox.layers.map((l) => l.events.length), [1, 2], 'into the active take only');
+  const ev = vox.events.find((e) => e.name === 'Loop 1');
+  assert.equal(ev.file, wav);
+  const clip = s.media.find((m) => m.id === imported.clipId);
+  assert.deepEqual([clip.durationSeconds, clip.sampleRate, clip.channels, clip.bitDepth, clip.useCount], [3, 44100, 1, 16, 1]);
+  assert.match(imported.clipId, /^\{[0-9A-F-]{36}\}$/);
+
+  // The same file again, at 17 s (beat 33, 60 bpm): the clip is reused and counted, and it runs over take2.
+  const again = importAudio(buffer, { file: wav, track: 'Vox', position: 17, name: 'Again' }, { path });
+  assert.deepEqual([again.imported.clipId, again.imported.reusedClip, again.imported.start.beats, again.imported.lengthBeats, again.imported.overlaps], [imported.clipId, true, 33, 3, ['take2']]);
+  const s2 = readSong(path, { buffer: again.buffer });
+  assert.equal(s2.media.filter((m) => m.file === wav).length, 1);
+  assert.equal(s2.media.find((m) => m.id === imported.clipId).useCount, 2);
+});
+
+test('importAudio onto a track with no events yet, and into a pool with no Audio folder', () => {
+  const path = fixture();
+  const entries = unzipSync(readFileSync(path));
+  const xml = strFromU8(entries['Song/song.xml']).replace('<ArrangerTrack', '<MediaTrack mediaType="Audio" name="Drums" trackID="{TR-DR}" timeFormat="2"><UID x:id="channelID" uid="{CH-DR}"/></MediaTrack>\n      <ArrangerTrack');
+  entries['Song/song.xml'] = strToU8(xml);
+  entries['Song/mediapool.xml'] = strToU8('<MediaPool><Attributes x:id="rootFolder"></Attributes></MediaPool>');
+  const buf = zipSync(entries);
+  const wav = writeWav(join(audioDir(), 'Kick & Snare.wav'), { channels: 2, frames: 44100 });
+  const { buffer, imported } = importAudio(buf, { file: wav, track: 'Drums', position: '2.3' }, { path });
+  assert.deepEqual([imported.start.beats, imported.lengthBeats], [6, 2]);
+  const drums = readSong(path, { buffer }).tracks.find((t) => t.name === 'Drums');
+  assert.deepEqual(drums.events.map((e) => [e.name, e.file]), [['Kick & Snare', wav]]);
+});
+
+test('importAudio refuses what it cannot place', () => {
+  const path = fixture({ extras: true });
+  const buf = readFileSync(path);
+  const dir = audioDir();
+  const wav = writeWav(join(dir, 'x.wav'));
+  assert.throws(() => importAudio(buf, { file: wav, track: 'Bass' }, { path }), /no track named Bass; audio tracks: Vox/);
+  assert.throws(() => importAudio(buf, { file: wav, track: 'Keys' }, { path }), /Keys is not an audio track/);
+  assert.throws(() => importAudio(buf, { file: 'x.wav', track: 'Vox' }, { path }), /absolute path/);
+  assert.throws(() => importAudio(buf, { file: join(dir, 'gone.wav'), track: 'Vox' }, { path }), /no such file/);
+  assert.throws(() => importAudio(buf, { file: join(dir, 'Beat.audioloop'), track: 'Vox' }, { path }), /packed Studio One audio loop/);
+  assert.throws(() => importAudio(buf, { file: join(dir, 'Keys.musicloop'), track: 'Vox' }, { path }), /live_add_notes/);
+  assert.throws(() => importAudio(buf, { file: wav, track: 'Vox', position: 'soon' }, { path }), /position must be/);
+});
+
+test('fileImportAudio writes the song and keeps a backup; create needs the song open', () => {
+  const path = fixture();
+  const wav = writeWav(join(audioDir(), 'pad.wav'));
+  const r = fileImportAudio(path, { file: wav, track: 'Vox', position: 1 });
+  assert.match(r.backup, /before-import\.song\.bak$/);
+  assert.ok(readSong(path).tracks[0].events.some((e) => e.file === wav));
+  assert.equal(readSong(r.backup).tracks[0].events.length, 1);
+  assert.throws(() => fileImportAudio(path, { file: wav, track: 'New', create: true }), /needs the song open/);
+});
+
+test('liveImportAudio adds and names a missing track live, then writes the event through the reload pass', async () => {
+  const path = fixture();
+  const wav = writeWav(join(audioDir(), 'Gtr.wav'), { channels: 2 });
+  const s1 = fakeStudioOne(path);
+  let live = [{ name: 'Vox', channel: 'Vox' }];
+  const ops = [];
+  const call = async (op, args = {}) => {
+    ops.push(op);
+    if (op === 'tracks') return live.filter((t) => !args.name || t.name === args.name);
+    if (op === 'addTrack') {
+      live.push({ name: 'Audio 1', channel: 'Audio 1' });
+      return { added: ['Audio 1'], trackCount: 2 };
+    }
+    if (op === 'setChannelLabel') {
+      live = live.map((t) => (t.channel === args.channel ? { name: args.name, channel: args.name } : t));
+      return {};
+    }
+    if (op === 'save') {
+      // Studio One saves the new (empty) track with the song.
+      const entries = unzipSync(readFileSync(path));
+      entries['Song/song.xml'] = strToU8(strFromU8(entries['Song/song.xml']).replace('<ArrangerTrack', '<MediaTrack mediaType="Audio" name="Guitar" trackID="{TR-G}" timeFormat="2"><UID x:id="channelID" uid="{CH-G}"/></MediaTrack><ArrangerTrack'));
+      writeFileSync(path, zipSync(entries));
+    }
+    return s1.call(op, args);
+  };
+  const r = await liveImportAudio(call, path, { file: wav, track: 'Guitar', position: '3', create: true }, s1.opts);
+  assert.deepEqual(r.created, { track: 'Guitar', type: 'audioStereo' });
+  assert.equal(r.reopened, true);
+  assert.match(r.backup, /before-import\.song\.bak$/);
+  assert.deepEqual([r.imported.track, r.imported.start.beats], ['Guitar', 8]);
+  assert.ok(ops.indexOf('addTrack') < ops.indexOf('save'), 'the track is added before the song is saved');
+  assert.deepEqual(readSong(path).tracks.find((t) => t.name === 'Guitar').events.map((e) => e.file), [wav]);
+
+  // Without create, a missing track is refused before anything changes.
+  const before = ops.length;
+  await assert.rejects(liveImportAudio(call, path, { file: wav, track: 'Bass' }, s1.opts), /no track named Bass/);
+  assert.deepEqual(ops.slice(before), ['tracks']);
 });

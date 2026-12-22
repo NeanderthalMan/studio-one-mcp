@@ -140,6 +140,9 @@ export function buildTimeline(songRoot) {
     atSeconds: (secs) => at(secondsToBeats(secs)),
     toBeats,
     barStarts,
+    // Unrounded conversions, for writing positions back into a song.
+    beatsToSeconds,
+    secondsToBeats,
     span: (start, length) => ({
       start: at(start),
       lengthBeats: round(length),

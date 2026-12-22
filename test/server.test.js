@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { writeSong, encodeUbjson } from './helpers/fixtures.js';
+import { writeSong, encodeUbjson, writeWav } from './helpers/fixtures.js';
 
 const serverPath = fileURLToPath(new URL('../src/server.js', import.meta.url));
 let client;
@@ -61,11 +61,11 @@ test('exposes the song and live tools', async () => {
   assert.deepEqual(names, [
     'instrument_presets',
     'live_add_bus', 'live_add_instrument_track', 'live_add_marker', 'live_add_notes', 'live_add_plugin', 'live_add_send', 'live_add_track', 'live_arranger', 'live_bounce', 'live_bypass_insert', 'live_changes', 'live_channels', 'live_close_song', 'live_command', 'live_create_part', 'live_delete_marker',
-    'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_eval', 'live_events', 'live_fades', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
+    'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_eval', 'live_events', 'live_fades', 'live_import_audio', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
     'live_redo', 'live_reload_song', 'live_remove_note_fx', 'live_rename_marker', 'live_run_macro', 'live_save', 'live_select_events', 'live_select_track', 'live_sends', 'live_set_automation',
     'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_switch_song', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
     'live_tracks', 'live_transport', 'live_undo', 'live_write_automation',
-    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_history', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_read', 'song_templates',
+    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_history', 'song_import_audio', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_read', 'song_templates',
   ]);
 });
 
@@ -242,4 +242,22 @@ test('song_envelope_edit moves, thins and deletes points; song_envelopes reads t
   const bad = await call('song_envelope_edit', { song: path, channel: 'Vox', parameter: 'Volume', action: 'move', points: [9], shift: 1 });
   assert.equal(bad.isError, true);
   assert.match(bad.text, /no point 9/);
+});
+
+test('song_import_audio puts a WAV on a track; song_read shows it (so-ooa.2)', async () => {
+  const path = writeSong(join(songs, 'Import Tune', 'Import Tune.song'), { title: 'Import Tune' });
+  const wav = writeWav(join(mkdtempSync(join(tmpdir(), 's1wav-')), 'Shaker Loop.wav'), { channels: 2, frames: 88200 });
+  const r = await call('song_import_audio', { song: path, file: wav, track: 'Vox', position: '2' });
+  assert.equal(r.isError, false, r.text);
+  assert.match(r.data.backup, /before-import\.song\.bak$/);
+  assert.deepEqual([r.data.imported.track, r.data.imported.name, r.data.imported.start.bar, r.data.imported.lengthBeats], ['Vox', 'Shaker Loop', 2, 4]);
+  const read = await call('song_read', { song: path, detail: 'full' });
+  assert.ok(read.data.tracks.find((t) => t.name === 'Vox').events.some((e) => e.file === wav && e.start.bar === 2));
+  // live_import_audio on a song that is not open edits the file; create needs it open.
+  const created = await call('live_import_audio', { song: path, file: wav, track: 'Shaker', create: true });
+  assert.equal(created.isError, true);
+  assert.match(created.text, /needs the song open/);
+  const loop = await call('song_import_audio', { song: path, file: '/tmp/Beat.audioloop', track: 'Vox' });
+  assert.equal(loop.isError, true);
+  assert.match(loop.text, /packed Studio One audio loop/);
 });
