@@ -57,3 +57,10 @@ export function remoteMapFiles() {
 
 export const dataDir = process.env.STUDIO_ONE_MCP_HOME || (isMac ? join(home, 'Library/Application Support/studio-one-mcp') : join(home, '.studio-one-mcp'));
 export const mailboxDir = join(dataDir, 'mailbox');
+
+// Where a new user preset is written: the first STUDIO_ONE_PRESETS root, else
+// Studio One's own user preset folder (created if it is missing).
+export function userPresetRoot() {
+  if (process.env.STUDIO_ONE_PRESETS) return process.env.STUDIO_ONE_PRESETS.split(':').filter(Boolean)[0];
+  return join(home, 'Documents/Studio One/Presets');
+}

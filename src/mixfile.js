@@ -41,7 +41,7 @@ const attr = (tag, name) => {
 };
 
 // Every element with its depth and offsets: { name, tag, depth, start, end (after the start tag), close (after the end tag) }.
-function elements(xml) {
+export function elements(xml) {
   const out = [];
   const stack = [];
   const re = /<(\/?)([A-Za-z][\w:.-]*)((?:[^>"]|"[^"]*")*?)(\/?)>/g;

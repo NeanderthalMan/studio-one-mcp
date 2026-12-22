@@ -37,6 +37,7 @@ import { liveChanges } from './changes.js';
 import { recordSetup } from './record.js';
 import { liveSends, setSend, liveChannels, setChannel, sampleMeters, inputMeters, trackInput, trackDelay } from './channelsettings.js';
 import { snapshot } from './snapshots.js';
+import { livePluginPreset } from './presets.js';
 import { mixSnapshot } from './mixsnap.js';
 import { bounce } from './bounce.js';
 import { diffSongs } from './diff.js';
@@ -190,8 +191,8 @@ server.tool(
 
 server.tool(
   'instrument_presets',
-  'Factory and user presets for an instrument (Mai Tai, Mojito, Presence…), by folder and name, for live_load_sounds and song_load_sounds. Read from the preset folders on disk; Studio One need not be running.',
-  { instrument: z.string().optional().describe('Instrument folder name, e.g. "Mai Tai"'), filter: z.string().optional().describe('Substring of folder/name, e.g. "Bass" or "Rhodes"'), limit: z.number().int().optional() },
+  'Factory and user presets for an instrument or effect (Mai Tai, Mojito, Presence, Pro EQ…), by folder and name, for live_load_sounds, song_load_sounds and live_plugin_preset. Read from the preset folders on disk; Studio One need not be running.',
+  { instrument: z.string().optional().describe('Plug-in folder name, e.g. "Mai Tai" or "Pro EQ"'), filter: z.string().optional().describe('Substring of folder/name, e.g. "Bass" or "Rhodes"'), limit: z.number().int().optional() },
   guard(({ instrument, filter, limit = 200 }) => {
     if (!instrument && !filter) throw new Error('give instrument or filter');
     return listPresets({ instrument, filter, limit });
@@ -1106,6 +1107,22 @@ server.tool(
     if (a.action !== 'list' && (a.channel === undefined || a.slot === undefined)) throw new Error(`${a.action} needs channel and slot`);
     return snapshot(call, a);
   }),
+);
+
+server.tool(
+  'live_plugin_preset',
+  "Load a preset onto a plug-in in the open song, or store a plug-in's current settings as a user preset, by name. The plug-in is an insert (channel and slot, as live_inserts numbers them) or a track's instrument (track). Studio One has no script call for either (its Load and Store Preset open dialogs), so both go through the song file. load: preset is a name from instrument_presets (\"Name\", \"Folder/Name\", \"Plug-in/Folder/Name\") or a .preset path, for the plug-in already in that slot (an instrument may change class as in live_load_sounds). It stops the transport, SAVES the song, closes it, writes the preset's state into the file (keeping the old one as \"<song> before-preset.song.bak\") and opens it again (about 10-30 s); undo history is lost. save: SAVES the song if it has changes, then writes <user presets>/<vendor>/<plug-in>/[folder/]<name>.preset, which Studio One's preset browser and instrument_presets list. Third-party (VST/AU) plug-ins are stored in whatever format the song keeps them in.",
+  {
+    action: z.enum(['load', 'save']),
+    channel: z.string().optional().describe('Mixer channel label of the insert'),
+    slot: z.number().int().optional().describe('Insert slot, 0 = first (live_inserts)'),
+    track: z.string().optional().describe("Instead of channel/slot: an instrument track, for its instrument"),
+    preset: z.string().optional().describe('load: the preset to load'),
+    name: z.string().optional().describe('save: the new preset\'s name'),
+    folder: z.string().optional().describe('save: a sub-folder under the plug-in\'s preset folder, e.g. "Vocals"'),
+    overwrite: z.boolean().optional().describe('save: replace a preset of that name'),
+  },
+  guard((a) => livePluginPreset(call, a)),
 );
 
 server.tool(
