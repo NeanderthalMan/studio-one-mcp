@@ -2,13 +2,14 @@
 // folder and a temporary mailbox, and call its tools as a client would.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, utimesSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, utimesSync, copyFileSync } from 'node:fs';
+import { unzipSync, zipSync } from 'fflate';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { writeSong } from './helpers/fixtures.js';
+import { writeSong, encodeUbjson } from './helpers/fixtures.js';
 
 const serverPath = fileURLToPath(new URL('../src/server.js', import.meta.url));
 let client;
@@ -55,11 +56,11 @@ test('exposes the song and live tools', async () => {
   assert.deepEqual(names, [
     'instrument_presets',
     'live_add_bus', 'live_add_instrument_track', 'live_add_marker', 'live_add_notes', 'live_add_plugin', 'live_add_send', 'live_add_track', 'live_arranger', 'live_bounce', 'live_bypass_insert', 'live_changes', 'live_channels', 'live_command', 'live_create_part', 'live_delete_marker',
-    'live_edit_controllers', 'live_edit_events','live_edit_notes', 'live_eval', 'live_events', 'live_fades', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_notes', 'live_plugin_params', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
+    'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_eval', 'live_events', 'live_fades', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_notes', 'live_plugin_params', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
     'live_redo', 'live_reload_song', 'live_remove_note_fx', 'live_rename_marker', 'live_run_macro', 'live_save', 'live_select_events', 'live_select_track', 'live_sends', 'live_set_automation',
     'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
     'live_tracks', 'live_transport', 'live_undo', 'live_write_automation',
-    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_history', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_read',
+    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_history', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_read',
   ]);
 });
 
@@ -173,4 +174,26 @@ test('live_record refuses without confirm: true (it writes a take into the song)
   assert.equal(r.isError, true);
   const r2 = await client.callTool({ name: 'live_record', arguments: { confirm: false } });
   assert.equal(r2.isError, true);
+});
+
+test('song_envelope_edit moves, thins and deletes points; song_envelopes reads them (so-hhn.3)', async () => {
+  const path = writeSong(join(songs, 'Env Tune', 'Env Tune.song'), { title: 'Env Tune' });
+  const entries = unzipSync(readFileSync(path));
+  entries['Envelopes/Vox/Volume.envelopex'] = new Uint8Array(encodeUbjson({ events: [{ value: 0.5 }, { start: 1, value: 0.6 }, { start: 2, value: 0.7 }, { start: 3, value: 0.2 }] }));
+  writeFileSync(path, zipSync(entries));
+  const read = await call('song_envelopes', { song: path, channel: 'Vox' });
+  assert.deepEqual(read.data.envelopes[0].points.map((p) => [p.index, p.beat, p.value]), [[1, 0, 0.5], [2, 1, 0.6], [3, 2, 0.7], [4, 3, 0.2]]);
+  const moved = await call('song_envelope_edit', { song: path, channel: 'Vox', parameter: 'Volume', action: 'move', points: [4], shift: 1, value: 0.3 });
+  assert.equal(moved.isError, false, moved.text);
+  assert.match(moved.data.backup, /before-envelope\.song\.bak$/);
+  assert.deepEqual(moved.data.points.map((p) => [p.beat, p.value]), [[0, 0.5], [1, 0.6], [2, 0.7], [4, 0.3]]);
+  const thinned = await call('song_envelope_edit', { song: path, channel: 'Vox', parameter: 'Volume', action: 'thin', to: '1.3' });
+  assert.deepEqual([thinned.data.removed, thinned.data.after], [1, 3]);
+  const deleted = await call('song_envelope_edit', { song: path, channel: 'Vox', parameter: 'Volume', action: 'delete', points: [3] });
+  assert.equal(deleted.data.after, 2);
+  const after = await call('song_envelopes', { song: path });
+  assert.deepEqual(after.data.envelopes.map((e) => [e.channel, e.parameter, e.points.length]), [['Vox', 'Volume', 2]]);
+  const bad = await call('song_envelope_edit', { song: path, channel: 'Vox', parameter: 'Volume', action: 'move', points: [9], shift: 1 });
+  assert.equal(bad.isError, true);
+  assert.match(bad.text, /no point 9/);
 });
