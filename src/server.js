@@ -25,6 +25,7 @@ import { songEnvelopes, envelopeEdit, fileEnvelopeEdit } from './envelopes.js';
 import { songIo, ioEdit, fileIoEdit } from './audioio.js';
 import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
 import { fileImportAudio, liveImportAudio } from './audioimport.js';
+import { importMidi, exportMidi } from './midifile.js';
 import { openSong, newSong, closeActiveSong, listTemplates } from './songfiles.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
 import { tempo } from './tempo.js';
@@ -801,6 +802,51 @@ server.tool(
     const target = await ioTarget(song);
     if (!target.open) return fileImportAudio(target.path, args);
     return liveImportAudio(call, target.path, args);
+  }),
+);
+
+// ---- MIDI files in and out (so-ooa.3) -----------------------------------------------
+// Studio One's own MIDI import and export open dialogs (so-ooa.1), so the .mid is
+// read and written in Node (midifile.js): import goes through the bridge's part and
+// note ops, export reads the saved song.
+
+server.tool(
+  'live_import_midi',
+  "Import a Standard MIDI File (.mid) into instrument tracks of the song open in Studio One: each MIDI track with notes becomes one instrument part on the Studio One track of the same name (a type 0 file, or split_channels, splits by MIDI channel as \"<name> chN\"), starting at position, where the file's beat 0 lands. A track the song does not have is added with `instrument` (a name from live_plugins kind \"instrument\"); without one that is an error, checked before anything changes. `into` puts every note on one existing track instead. Studio One's own import (Song/Import File) always opens a dialog, so the file is parsed here and the notes are written through the MCP Track Edit task, as live_create_part does. The song's tempo and time signature are not changed: the file's are returned, for live_tempo / live_time_signature. Part ends use the tempo map of the last save. One live_undo per part and per added track.",
+  {
+    file: z.string().describe('Absolute path of a .mid file'),
+    position: TIME.optional().describe('Where the file starts: seconds or a bar like "9" (default bar 1)'),
+    into: z.string().optional().describe('Put every note on this existing instrument track'),
+    instrument: z.string().optional().describe('Instrument for tracks that have to be added, e.g. "Presence", "Mai Tai"'),
+    split_channels: z.boolean().optional().describe('One track per MIDI channel even in a type 1 file'),
+  },
+  guard(async ({ file, position, into, instrument, split_channels }) => {
+    if (!existsSync(file)) throw new Error(`no such file: ${file}`);
+    const timeline = readSong(await openSongPath())._t;
+    return importMidi(call, { file, position, into, instrument, splitChannels: !!split_channels, timeline });
+  }),
+);
+
+server.tool(
+  'song_export_midi',
+  "Export a song's notes as a Standard MIDI File (type 1): one MIDI track per instrument track, named after it, with the song's tempo map (ramps as steps) and time signatures. tracks picks some by name; from/to (seconds or bars) keep the notes that start in that range, and the file then starts at from. Muted parts are left out unless include_muted. Read from the saved song file, since Studio One's Event/Export Selection opens a dialog: for the song open in Studio One pass save: true to save it first, else unsaved edits are not in the file. Writes <song folder>/<title>.mid unless out says where; an existing file is kept unless overwrite.",
+  {
+    song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'),
+    out: z.string().optional().describe('Where to write the .mid (absolute path)'),
+    tracks: z.array(z.string()).optional().describe('Instrument track names (default: all)'),
+    from: TIME.optional(),
+    to: TIME.optional(),
+    include_muted: z.boolean().optional(),
+    save: z.boolean().optional().describe('Save the song open in Studio One first (File/Save)'),
+    overwrite: z.boolean().optional(),
+  },
+  guard(async ({ song, out, tracks, from, to, include_muted, save, overwrite }) => {
+    const target = await ioTarget(song);
+    if (save) {
+      if (!target.open) throw new Error('save is for the song open in Studio One; this one is not open');
+      await call('save', { newVersion: false });
+    }
+    return exportMidi(target.path, { out, tracks, from, to, includeMuted: !!include_muted, overwrite: !!overwrite });
   }),
 );
 
