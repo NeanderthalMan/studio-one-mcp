@@ -53,6 +53,9 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_add_send` | Add an effect send: Studio One makes a new FX channel with the plug-in and a send to it (a reverb or delay send). Sending to an existing bus is not reachable from scripts (use `live_reload_song` with `sends`), and this is not reliably undone. |
 | `live_add_instrument_track` | Add an instrument track with a new instance of an instrument by name (Mai Tai, Presence…). One undo removes both. |
 | `live_load_sounds` | Load a preset into an instrument track (or copy an Impact kit from another song), changing a silent Presence into a Mai Tai on the way if asked. Saves, closes and reopens the song: see [Loading sounds](#loading-sounds). |
+| `live_open_song` / `live_switch_song` | Open a song by title or `.song` path, or bring forward one that is already open so the live tools work on it. See [Opening, creating and closing songs](#opening-creating-and-closing-songs). |
+| `song_templates` / `live_new_song` | The song templates (yours, then the factory ones), and a new song made from one under a new title, then opened. |
+| `live_close_song` | Close the open song safely: stop, save if it changed, then a deferred close. A song with unsaved changes is refused when `save` is false. |
 | `live_reload_song` | Close and reopen the open song safely, optionally routing channels, adding sends to existing buses or FX channels, loading sounds and writing the chord track in between: see [Editing the song file](#editing-the-song-file). |
 | `live_io` / `live_set_io` | A song's Audio I/O Setup (Song Setup): each song input and output with the device ports it uses and the device's input and output counts, with warnings for unmapped inputs and ports past the device's count. Map them: copy every mapping from another device the song was used with, map Channel 1..N to device inputs 1..N, set single inputs or outputs, or set the main out pair. Scripts cannot reach this, so both work on the saved song (`Devices/audioiomanager.xml`): for the open song, `live_set_io` saves, closes, edits and reopens it like `live_reload_song`. Either takes `song` for a song on disk. |
 | `live_inserts` / `live_bypass_insert` | Plug-ins on each channel (slot, name, bypassed), and bypass one slot or the whole rack. |
@@ -136,6 +139,7 @@ To update: `npx -y studio-one-mcp@latest setup`. It reinstalls the device and th
 |---|---|
 | `STUDIO_ONE_SONGS` | `~/Documents/Studio One/Songs` (colon-separated list) |
 | `STUDIO_ONE_PROFILE` | newest `…/PreSonus/Studio One *` user folder |
+| `STUDIO_ONE_TEMPLATES` | `~/Documents/Studio One/templates`, then each install's `templates` folder (colon-separated list) |
 | `STUDIO_ONE_MCP_MIDI_PORT` | first MIDI output whose name contains `IAC` |
 | `STUDIO_ONE_MCP_HOME` | `~/Library/Application Support/studio-one-mcp` (the mailbox lives here) |
 
@@ -250,6 +254,16 @@ The chord track is edited the same way: see [The chord track](#the-chord-track).
 For a closed song use `song_mix_edit` / `song_load_sounds` / `song_chord_edit`. For the open one, `live_reload_song` does the whole pass: it stops the transport, saves if there is anything to save, checks every edit against the saved file, keeps it as `<song> before-edit.song.bak`, closes the song, writes the file, opens it again and waits for it. With nothing to change it just reloads the song from disk.
 
 **Closing a song from a script.** Run inside a bridge call, File/Close tears down the script that is running it, and Studio One 5.5.2 crashed (EXC_BAD_ACCESS in `jsengine`) doing exactly that right after a save. The bridge now hands song-closing commands to Studio One's `deferCommand`, which runs them after the call has returned. A Studio One still running an older bridge is refused rather than crashed: run `npm run install-device` and restart Studio One.
+
+### Opening, creating and closing songs
+
+Studio One's File/Open and File/New Song take no file argument and only open dialogs, and the `DocumentManager` that scripts can see has the active song but no list of open songs and no way to pick one. So these tools take the third route in the reachability order: work on the song file and let Studio One open it.
+
+- `live_open_song` hands the `.song` to the OS (`open -a "Studio One 5"` on macOS, `start` on Windows) and waits until the bridge answers with that song. If the song is already open in another tab, Studio One brings it forward instead, so `live_switch_song` is the same call. Songs that were open stay open.
+- `live_new_song` copies a template's song into `<Songs>/<title>/<title>.song` with `Document:Title` set to the new title, makes its `Media` folder and opens it. A template is a `.songtemplate` file next to the `.data` file it names, and that `.data` file is a zipped song; a plain `.song` works as a template too. A title whose song folder already exists is refused, so nothing is overwritten.
+- `live_close_song` stops the transport, saves the song if it has changes, then closes it through the bridge's deferred `closeSong` (see above) and waits until it has gone. With `save: false` a song with unsaved changes is refused, because Studio One would stop on its "Save changes?" dialog and nothing can answer it. A song that has never been saved is refused for the same reason.
+
+The tests run against a fake bridge. Opening and creating were checked against Studio One 5.5.2 only as far as the reachability survey went (so-ciz.1), not by running these tools.
 
 ### The chord track
 
@@ -373,8 +387,8 @@ The Professional-only items were never probed on a Professional install, so whet
 | Changing the audio device live | There is no audio-device object for scripts, so the device can only be read from `AudioEngine.settings`. Editing that file with Studio One closed has not been verified. | so-d4c.10 |
 | Changing the song's sample rate | The Song Setup dialog also converts the song's media. Editing the file would leave the media at the old rate. | so-ciz.3 |
 | Control Link and MIDI learn, unattended | Assign Current Parameter binds the last control a person moved. The format of a mapping in `surfacemanager.xml` needs a saved sample song. | so-ciz.7 |
-| New Song through Studio One | File/New Song takes no arguments and opens its dialog. The route is copying a template's zipped song and opening it. | so-ciz.2 |
-| Switching between open songs | DocumentManager has no document list and no setter. Reopening the song's path brings it forward. | so-ciz.2 |
+| New Song through Studio One | File/New Song takes no arguments and opens its dialog. `live_new_song` copies a template's zipped song and opens it instead. | so-ciz.2 |
+| Switching between open songs | DocumentManager has no document list and no setter. `live_switch_song` reopens the song's path, which brings it forward. | so-ciz.2 |
 | Live media pool, and Remove Unused Files | The live MediaPool object has no parameters. Remove Unused Files deletes files and may ask for confirmation, so it is not safe unattended. Clean-up goes through the saved pool. | so-ciz.4 |
 | Pattern steps, length and variations | There are no pattern functions, and the Pattern commands work only while the editor has focus. Converting between part and pattern works. The `.song` format needs a saved sample song. | so-97c.4 |
 | Applying a pitch-name set to a track | `loadFromFile` fills only a detached list. Reading a track's names works. The `.song` format needs a saved sample song. | so-97c.6 |

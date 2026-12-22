@@ -14,6 +14,7 @@ const serverPath = fileURLToPath(new URL('../src/server.js', import.meta.url));
 let client;
 let songs;
 let mcpHome;
+let templates;
 
 const touch = (path, isoDate) => utimesSync(path, new Date(isoDate), new Date(isoDate));
 
@@ -31,13 +32,17 @@ before(async () => {
   touch(writeSong(join(songs, 'Sketch', 'History', 'Sketch 1 (Autosaved).song')), '2026-02-01T00:00:00Z');
   // A folder Studio One made for a brand-new song: Media only, nothing to read.
   mkdirSync(join(songs, 'Brand New', 'Media'), { recursive: true });
+  // A song template as Studio One keeps one: a .songtemplate beside its .data (a zipped song).
+  templates = mkdtempSync(join(tmpdir(), 's1tpl-'));
+  writeSong(join(templates, 'Songs', 'Band Tracking.data'), { title: 'Band Tracking' });
+  writeFileSync(join(templates, 'Songs', 'Band Tracking.songtemplate'), '<SongTemplate title="Band Tracking" dataFile="Band Tracking.data"/>');
 
   client = new Client({ name: 'test', version: '0' });
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
       args: [serverPath],
-      env: { ...process.env, STUDIO_ONE_SONGS: songs, STUDIO_ONE_MCP_HOME: mcpHome },
+      env: { ...process.env, STUDIO_ONE_SONGS: songs, STUDIO_ONE_MCP_HOME: mcpHome, STUDIO_ONE_TEMPLATES: templates },
     }),
   );
 });
@@ -54,12 +59,12 @@ test('exposes the song and live tools', async () => {
   const names = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
     'instrument_presets',
-    'live_add_bus', 'live_add_instrument_track', 'live_add_marker', 'live_add_notes', 'live_add_plugin', 'live_add_send', 'live_add_track', 'live_arranger', 'live_bounce', 'live_bypass_insert', 'live_changes', 'live_channels', 'live_command', 'live_create_part', 'live_delete_marker',
-    'live_edit_controllers', 'live_edit_events','live_edit_notes', 'live_eval', 'live_events', 'live_fades', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_notes', 'live_plugin_params', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
+    'live_add_bus', 'live_add_instrument_track', 'live_add_marker', 'live_add_notes', 'live_add_plugin', 'live_add_send', 'live_add_track', 'live_arranger', 'live_bounce', 'live_bypass_insert', 'live_changes', 'live_channels', 'live_close_song', 'live_command', 'live_create_part', 'live_delete_marker',
+    'live_edit_controllers', 'live_edit_events','live_edit_notes', 'live_eval', 'live_events', 'live_fades', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_plugin_params', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
     'live_redo', 'live_reload_song', 'live_remove_note_fx', 'live_rename_marker', 'live_run_macro', 'live_save', 'live_select_events', 'live_select_track', 'live_sends', 'live_set_automation',
-    'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
+    'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_switch_song', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
     'live_tracks', 'live_transport', 'live_undo', 'live_write_automation',
-    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_history', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_read',
+    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_history', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_read', 'song_templates',
   ]);
 });
 
@@ -166,6 +171,37 @@ test('live_status when Studio One closed the bridge', async () => {
   const { data } = await call('live_status');
   assert.equal(data.connected, false);
   assert.match(data.reason, /closed/);
+});
+
+test('song_templates and live_new_song: a new song from a template, written into the Songs folder (so-ciz.2)', async () => {
+  const { data: list } = await call('song_templates');
+  assert.deepEqual(list.map((t) => [t.name, t.data.endsWith('Band Tracking.data')]), [['Band Tracking', true]]);
+  const made = await call('live_new_song', { title: 'Night Drive', template: 'band', open: false });
+  assert.equal(made.isError, false, made.text);
+  assert.equal(made.data.created, join(songs, 'Night Drive', 'Night Drive.song'));
+  assert.equal(made.data.opened, false);
+  assert.equal((await call('song_read', { song: 'Night Drive' })).data.title, 'Night Drive');
+  const again = await call('live_new_song', { title: 'Night Drive', template: 'band', open: false });
+  assert.equal(again.isError, true);
+  assert.match(again.text, /already exists/);
+  const none = await call('live_new_song', { title: 'Other', template: 'orchestra', open: false });
+  assert.equal(none.isError, true);
+  assert.match(none.text, /No song template matching "orchestra"\. Templates: Band Tracking/);
+});
+
+test('live_open_song, live_switch_song and live_close_song fail cleanly without Studio One (so-ciz.2)', async () => {
+  const missing = await call('live_open_song', { song: 'does not exist' });
+  assert.equal(missing.isError, true);
+  assert.match(missing.text, /No song matching/);
+  // No bridge: the open is handed to the OS, which only macOS and Windows do.
+  if (process.platform === 'linux') {
+    const r = await call('live_switch_song', { song: 'Old Tune' });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /only done on macOS and Windows/);
+  }
+  const close = await call('live_close_song');
+  assert.equal(close.isError, true);
+  assert.match(close.text, /bridge not loaded|closed/);
 });
 
 test('live_record refuses without confirm: true (it writes a take into the song)', async () => {
