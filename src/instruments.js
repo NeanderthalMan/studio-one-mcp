@@ -148,7 +148,7 @@ function stateName(xml) {
   return m ? unesc(m[1]) : null;
 }
 
-function locate(zip, track) {
+export function locate(zip, track) {
   const tracks = musicTracks(zip.text(TRACKS));
   const t = tracks.find((x) => x.label === track) || tracks.find((x) => (x.label || '').toLowerCase() === track.toLowerCase());
   if (!t) throw new Error(`No instrument track "${track}". Instrument tracks: ${tracks.map((x) => x.label).join(', ') || 'none'}`);
