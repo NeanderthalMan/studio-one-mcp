@@ -61,11 +61,11 @@ test('exposes the song and live tools', async () => {
   assert.deepEqual(names, [
     'instrument_presets',
     'live_add_bus', 'live_add_instrument_track', 'live_add_marker', 'live_add_notes', 'live_add_plugin', 'live_add_send', 'live_add_track', 'live_arranger', 'live_bounce', 'live_bypass_insert', 'live_changes', 'live_channels', 'live_close_song', 'live_command', 'live_create_part', 'live_delete_marker',
-    'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_eval', 'live_events', 'live_fades', 'live_import_audio', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
+    'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_eval', 'live_events', 'live_fades', 'live_import_audio', 'live_import_midi', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
     'live_redo', 'live_reload_song', 'live_remove_note_fx', 'live_rename_marker', 'live_run_macro', 'live_save', 'live_select_events', 'live_select_track', 'live_sends', 'live_set_automation',
     'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_switch_song', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
     'live_tracks', 'live_transport', 'live_undo', 'live_write_automation',
-    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_history', 'song_import_audio', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_read', 'song_templates',
+    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_export_midi', 'song_history','song_import_audio', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_read', 'song_templates',
   ]);
 });
 
@@ -260,4 +260,29 @@ test('song_import_audio puts a WAV on a track; song_read shows it (so-ooa.2)', a
   const loop = await call('song_import_audio', { song: path, file: '/tmp/Beat.audioloop', track: 'Vox' });
   assert.equal(loop.isError, true);
   assert.match(loop.text, /packed Studio One audio loop/);
+});
+
+test('song_export_midi writes a saved song as a .mid beside it; live_import_midi checks its file first (so-ooa.3)', async () => {
+  const path = writeSong(join(songs, 'Midi Tune', 'Midi Tune.song'), { title: 'Midi Tune', extras: true });
+  const r = await call('song_export_midi', { song: path });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(r.data.file, join(songs, 'Midi Tune', 'Midi Tune.mid'));
+  assert.deepEqual(r.data.tracks, [{ name: 'Keys', notes: 2 }]);
+  const mid = readFileSync(r.data.file);
+  assert.equal(mid.toString('latin1', 0, 4), 'MThd');
+  const again = await call('song_export_midi', { song: path });
+  assert.equal(again.isError, true);
+  assert.match(again.text, /already exists; pass overwrite/);
+  const some = await call('song_export_midi', { song: path, from: '2', to: '2.2', overwrite: true });
+  assert.deepEqual(some.data.tracks, [{ name: 'Keys', notes: 1 }]);
+  const saveClosed = await call('song_export_midi', { song: path, save: true, overwrite: true });
+  assert.equal(saveClosed.isError, true);
+  assert.match(saveClosed.text, /save is for the song open in Studio One/);
+
+  const missing = await call('live_import_midi', { file: '/nonexistent/tune.mid' });
+  assert.equal(missing.isError, true);
+  assert.match(missing.text, /no such file/);
+  // A real file, but no Studio One to put it in.
+  const noBridge = await call('live_import_midi', { file: r.data.file });
+  assert.equal(noBridge.isError, true);
 });
