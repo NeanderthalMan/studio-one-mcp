@@ -21,6 +21,7 @@ import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets, loadSound
 import { songMixer, mixEdit, fileMixEdit } from './mixfile.js';
 import { songChords, chordEdit, fileChordEdit, QUALITIES } from './chordfile.js';
 import { songControllers, controllerEdit, fileControllerEdit } from './controllers.js';
+import { songEnvelopes, envelopeEdit, fileEnvelopeEdit } from './envelopes.js';
 import { songIo, ioEdit, fileIoEdit } from './audioio.js';
 import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
@@ -714,6 +715,55 @@ server.tool(
     if (!target.open) return fileControllerEdit(target.path, edits);
     controllerEdit(readFileSync(target.path), edits, { path: target.path }); // refuse a bad request before anything is saved or closed
     return liveEditSong(call, (buf) => controllerEdit(buf, edits, { path: target.path }), { backupAs: 'controllers' });
+  }),
+);
+
+// ---- Automation envelope points (so-hhn.3) ---------------------------------------
+// Studio One's scripts cannot reach a live envelope's points (so-hhn.1), so these
+// edit Envelopes/<channel>/<parameter>.envelopex in the saved song (format in envelopes.js).
+
+const ENVELOPE_EDIT = {
+  channel: z.string().describe('Mixer channel name, as song_envelopes lists it'),
+  parameter: z.string().optional().describe('Envelope name, e.g. Volume or Pan (may be left out when the channel has one envelope)'),
+  action: z.enum(['move', 'delete', 'thin']).describe('move: shift points in time and/or set or nudge their values; delete: remove them; thin: drop points that lie within `tolerance` of the straight line through their neighbours (Ramer-Douglas-Peucker), keeping the first and last of each picked run'),
+  points: z.array(z.number().int().min(1)).optional().describe('The points to act on, numbered from 1 as song_envelopes lists them'),
+  from: TIME.optional().describe('Or: points at or after this song position'),
+  to: TIME.optional().describe('Or: points at or before this song position. Neither points nor from/to: every point (thin only; move and delete need a pick)'),
+  shift: z.number().optional().describe('move: beats (quarter notes) to move the points by, negative for earlier. A point may not pass one that stays put'),
+  value: z.number().min(0).max(1).optional().describe('move: set the points to this value, 0..1 as the envelope stores it (pan: 0.5 is centre)'),
+  value_by: z.number().optional().describe('move: add this to each point\'s value, held to 0..1'),
+  tolerance: z.number().min(0).max(1).optional().describe('thin: how far off the line (in 0..1 value units) a point may be and still go; default 0.005'),
+};
+const ENVELOPE_HELP =
+  'Edits the points of an existing automation envelope in place: move them (in time by beats, or their values), delete them, or thin them, without recording over them in Write mode. Studio One\'s scripts cannot reach envelope points, so this edits the envelope in the saved song (Envelopes/<channel>/<parameter>.envelopex); points that do not change are kept byte for byte, and the result is read back before it is saved. Returns the envelope\'s points afterwards. ';
+
+server.tool(
+  'song_envelopes',
+  'Automation envelope points in a saved song: for each envelope (channel and parameter, e.g. Vox/Volume), every point numbered from 1 with its position (beats, bar, seconds) and its value, 0..1 as Studio One stores it (pan is bipolar: 0.5 is centre). Studio One draws straight lines between points; a step is two points at one position. Without a channel: every envelope that has points; with one: that channel\'s envelopes, empty ones too. Without `song`, the last save of the song open in Studio One.',
+  {
+    song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'),
+    channel: z.string().optional().describe('Only this channel'),
+    parameter: z.string().optional().describe('Only this envelope, e.g. Volume or Pan'),
+  },
+  guard(async ({ song, ...opts }) => songEnvelopes(song ? resolveSong(song).path : await openSongPath(), opts)),
+);
+
+server.tool(
+  'song_envelope_edit',
+  ENVELOPE_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_edit_envelope; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-envelope.song.bak".',
+  { song: z.string().describe('Song title or .song path'), ...ENVELOPE_EDIT },
+  guard(({ song, ...edit }) => fileEnvelopeEdit(resolveSong(song).path, edit)),
+);
+
+server.tool(
+  'live_edit_envelope',
+  ENVELOPE_HELP + 'For the song open in Studio One: checks the edit against the saved file, then stops the transport, saves, closes the song, writes the envelope and reopens it, as live_reload_song does (about 10-30 s; undo history is lost; the old file is kept as "<song> before-envelope.song.bak"). Point numbers refer to the saved song, so read them with song_envelopes after a save. With `song` naming a song that is not open, it edits that file on disk like song_envelope_edit.',
+  { song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'), ...ENVELOPE_EDIT },
+  guard(async ({ song, ...edit }) => {
+    const target = await ioTarget(song);
+    if (!target.open) return fileEnvelopeEdit(target.path, edit);
+    envelopeEdit(readFileSync(target.path), edit, { path: target.path }); // refuse a bad request before anything is saved or closed
+    return liveEditSong(call, (buf) => envelopeEdit(buf, edit, { path: target.path }), { backupAs: 'envelope' });
   }),
 );
 

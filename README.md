@@ -30,6 +30,8 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `song_chord_edit` | Write the chord track of a closed song: chords by name and bar, the estimate from the notes, or clear it. |
 | `song_controllers` | MIDI controller (CC) and pitch bend points in an instrument track's parts, one lane per controller, at song positions. |
 | `song_controller_edit` | Write CC and pitch bend into a closed song's parts: swells, delayed vibrato on held notes, scoops into notes, falls off them, or points. See [Controllers and pitch bend](#controllers-and-pitch-bend). |
+| `song_envelopes` | Automation envelope points in a saved song: each envelope's points, numbered, with their position and stored value. |
+| `song_envelope_edit` | Move, delete or thin the points of an existing envelope in a closed song, in place. See [Automation envelope points](#automation-envelope-points). |
 | `live_status` | Whether the bridge is reachable. Needs a song open. If not, it says why. |
 | `live_song` | The open song as it is right now, unsaved changes included: title, file path, transport (playing, recording, loop, position, tempo, loop range, precount, preroll), track count, selected tracks. |
 | `live_tracks` | Tracks with media type, colour, mixer channel, number of takes, track delay (ms), selection, and events (name, start, end, length in seconds, muted). Each instrument track also says which **instrument** it plays: the instance (`"Mai Tai 2"`), its rack number and preset, and the label of that instrument's audio channel, which is where the track actually sounds. Tracks playing the same instance name each other (`sharedWith`), so a track wired to another track's instrument shows up. |
@@ -75,6 +77,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_edit_notes` | Edit an instrument track's notes: transpose, set or change velocity, move, change length, quantize (to a grid like `1/16`, `1/8T` or `1/8.`, with a strength), delete (with a filter), add notes. Musical functions after Studio One's own: humanize (timing, velocity and length ranges; a seed makes it repeatable), legato (lengthen to the next note, correct overlaps, or both, with an overlap or gap; chords end together), fixed length, and scale (snap pitches to a given key and scale, the song's key, or the editor's scale; nearest, up or down, optionally keeping neighbouring notes apart). Filters by pitch and beat range. Runs through a small edit-task extension installed with the device, so no dialog opens, and Studio One's own quantize setting is left alone. |
 | `live_create_part` | Make an instrument part (MIDI clip) on an instrument track from a start to an end (seconds or bars), and optionally fill it with notes. Works on an empty track. Note beats count from the start of the part. One undo removes the part and its notes. |
 | `live_edit_controllers` | `song_controller_edit` for the song open in Studio One: it saves, closes, writes the parts and reopens the song, like `live_reload_song`. |
+| `live_edit_envelope` | `song_envelope_edit` for the song open in Studio One: it saves, closes, writes the envelope and reopens the song, like `live_reload_song`. |
 | `live_add_notes` | Add notes to one part of an instrument track, by number or name, even an empty one. Beats count from the start of that part. Use this instead of `live_edit_notes` add on a track with more than one part, since that adds into the first. |
 | `live_track_edit` | By track name: rename, recolour (`"#rrggbb"`), remove, **move** it before or after another track, **route** its output to a bus or output, move it into a **folder** (creating the folder if asked), **rename its events** (numbered in time order if asked), set the track **delay** in ms (one undo reverts it), or set which **instrument** an instrument track plays (one already in the song, by rack number, instance name or audio channel name; the result shows before and after). Rename and colour are not on the undo stack; route and instrument are set back with the "before" value they return; remove, move, folder and event renames undo. Move, route, folder, event renames and instrument run through the **MCP Track Edit** task in the extension. |
 | `live_bounce` | Bounce all events on a track, in place or to a new track (the originals are muted), without dialogs. One undo reverts it; the rendered file stays in the song's Bounces folder. Mixdown and stem export open dialogs, so they are not offered. |
@@ -225,7 +228,7 @@ What these found out about Studio One 5.5.2, in short:
 - `DeviceEditFunctions.insertDevice` (what Studio One's own Insert FX task uses) puts plug-ins on the undo stack; the insert folder's own `insertDeviceClass` does not. Into a channel's Sends it makes an FX channel with a send. A send to an existing bus has no scripted route.
 - Commands that open a dialog take its values as arguments (`findCommand(...).arguments` lists them, e.g. `Bar, Numerator, Denominator` for Insert Time Signature). Given as **numbers** they run without the dialog; given as strings the dialog opens and blocks the bridge until someone closes it.
 - Edit/Paste goes to the editor's focus track, not the selected one; the task focuses the target first.
-- There is no scripted way to add automation envelope points, so `live_write_automation` records them the way a person would, in Write mode.
+- There is no scripted way to add automation envelope points, so `live_write_automation` records them the way a person would, in Write mode. Points that already exist are moved, deleted or thinned in the song file instead (`live_edit_envelope`).
 - With an arranger section selected, Edit/Copy takes the section *and* everything under it, and Edit/Paste inserts that at the playhead; Edit/Delete and Cut take only the section. Edit/Delete Time in Loop removes a range from every track, section and marker.
 - `live_time_edit` sets the loop locators to the range, runs Edit/Delete Time in Loop or Edit/Insert Silence in Loop (no dialog), and puts the loop back. Studio One can also make a range from the playhead (Edit/Create Range from Cursor, then Range End to Cursor), and Edit/Delete Time and Insert Silence on that range were each one undo step on an instrument part.
 - Ripple edit mode (Edit/Toggle Ripple Edit) cannot be read by a script, so it is set with a `State` argument of 1 or 0 and never reported as read. Studio One's own "VO Delete" macro does the same around Edit/Delete.
@@ -329,6 +332,24 @@ The format comes from `ccprobe.song` (`test/fixtures/`), which Studio One 5.5.2 
 - Studio One draws straight lines between points and writes a MIDI step as two points at one beat.
 - Sustain and pitch bend lanes start with a reset point at beat -0.0005.
 
+### Automation envelope points
+
+Studio One 5.5.2 gives scripts no way to reach the points of an automation envelope (see [What scripts cannot reach](#what-scripts-cannot-reach-studio-one-55)). The survey for so-hhn.1 tried the routes in order: a control-surface script through the bridge, then an edit task in the extension. Neither can read, move or thin a single point, so `song_envelope_edit` and `live_edit_envelope` take the third route and edit the envelope's own file inside the song, `Envelopes/<channel>/<parameter>.envelopex`. For the open song, `live_edit_envelope` goes the `live_reload_song` way: save, close, write, reopen. Undo history is lost, and the old file is kept as `<song> before-envelope.song.bak`.
+
+`song_envelopes` lists each envelope's points, numbered from 1, with the position in beats, bars and seconds and the value as stored. An edit picks points by those numbers (`points`) or by song positions (`from`/`to`), then does one of three things:
+
+- `move`: `shift` moves the points by that many beats, `value` sets them to a value, and `value_by` nudges their values (held to 0–1). A point may not pass one that stays put, because Studio One keeps points in time order. Pick both, or move less.
+- `delete`: removes the picked points.
+- `thin`: removes points that lie within `tolerance` (default 0.005, in value units) of the straight line through the points kept around them (Ramer–Douglas–Peucker, measured vertically). It works on every point unless you pick some, and it always keeps the first and last point of each run you pick. It is meant for the dense passes that Write mode and `live_write_automation` leave behind.
+
+Points the edit leaves alone keep their bytes exactly as Studio One wrote them. A moved point has only its start or value replaced, and the envelope is read back before the song is written.
+
+The format comes from a song Studio One 5.5.2 saved after a Write-mode volume pass. Its bytes are in `test/envelopes.test.js`. The file is UBJSON, `{ [bipolar], events: [{ start?, value }] }`:
+
+- `start` is left out when it is 0, and is written as a full float64. It is taken to be quarter-note beats, as in the `.musicx` lanes and the song's events. The sample song ran at 120 bpm, which cannot tell beats from seconds, so this is inferred rather than checked against a song at another tempo.
+- `value` runs 0–1 and is stored as a float32 inside a float64. Pan is bipolar, with 0.5 at centre. Volume values are given as stored, not in dB.
+- Studio One draws straight lines between points, and writes a step as two points at one position.
+
 ## Format notes (`.song`)
 
 These were verified on songs saved by Studio One 5.5.2:
@@ -375,7 +396,7 @@ The Professional-only items were never probed on a Professional install, so whet
 | Gain-envelope points on audio events | Points are added only through the editor model with a mouse event. No function or event member exposes them. Toggling, bypassing and resetting work. The `.song` format needs a saved sample song. | so-qh6.5 |
 | Event FX parameters, and removing one Event FX | An event's FX chain sits under no mixer channel, so no script path reaches its plug-ins. There is no remove function either. Adding, rendering and restoring work, and a preset chosen at insert time is how to set it. | so-qh6.7 |
 | Shuffle edit mode | Studio One 5.5 has no shuffle command or parameter. Ripple and No Overlap exist. | so-qh6.10 |
-| Envelope points, live (create, read, move, thin) | `EnvelopeFunctions.createEvent` makes no point type. The editor's envelope calls need a mouse hit, and `track.envelopes` exposes only `isEmpty()`. Writing in Write mode (`live_write_automation`) and `.song` edits remain. | so-hhn.2, so-hhn.3 |
+| Envelope points, live (create, read, move, thin) | `EnvelopeFunctions.createEvent` makes no point type. The editor's envelope calls need a mouse hit, and `track.envelopes` exposes only `isEmpty()`. Writing in Write mode (`live_write_automation`) remains, and existing points are read, moved, deleted and thinned in the `.song` (`song_envelopes`, `song_envelope_edit`, `live_edit_envelope`). | so-hhn.2, so-hhn.3 |
 | Export Mixdown and Export Stems | Neither command declares arguments, so both always open their dialogs. `live_bounce` writes per-track files, but they carry no master-bus processing. | so-ooa.4 |
 | Studio One's own MIDI file import and export | Import File and Export Selection open dialogs, and no Export MIDI File command exists. MIDI files are converted in Node and go through the note tools instead. | so-ooa.3 |
 | Importing an audio file live | Import File opens a file dialog, and no script function takes a file. A `.song` edit plus reload is the route. | so-ooa.2 |
