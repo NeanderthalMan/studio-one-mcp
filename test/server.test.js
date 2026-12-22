@@ -55,7 +55,7 @@ test('exposes the song and live tools', async () => {
   assert.deepEqual(names, [
     'instrument_presets',
     'live_add_bus', 'live_add_instrument_track', 'live_add_marker', 'live_add_notes', 'live_add_plugin', 'live_add_send', 'live_add_track', 'live_arranger', 'live_bounce', 'live_bypass_insert', 'live_changes', 'live_channels', 'live_command', 'live_create_part', 'live_delete_marker',
-    'live_edit_controllers', 'live_edit_events','live_edit_notes', 'live_eval', 'live_events', 'live_fades', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_notes', 'live_plugin_params', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
+    'live_edit_controllers', 'live_edit_events','live_edit_notes', 'live_eval', 'live_events', 'live_fades', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_notes', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
     'live_redo', 'live_reload_song', 'live_remove_note_fx', 'live_rename_marker', 'live_run_macro', 'live_save', 'live_select_events', 'live_select_track', 'live_sends', 'live_set_automation',
     'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
     'live_tracks', 'live_transport', 'live_undo', 'live_write_automation',
@@ -67,6 +67,16 @@ test('live_io on a saved song with no audio device says so', async () => {
   const r = await call('live_io', { song: 'Demo Tune' });
   assert.equal(r.isError, true);
   assert.match(r.text, /no Devices\/audioiomanager\.xml in the song/);
+});
+
+test('live_plugin_preset checks its arguments before asking Studio One', async () => {
+  const a = await call('live_plugin_preset', { action: 'save', channel: 'Vox' });
+  assert.equal(a.isError, true);
+  assert.match(a.text, /give channel and slot \(an insert\) or track/);
+  const b = await call('live_plugin_preset', { action: 'load', channel: 'Vox', slot: 0 });
+  assert.match(b.text, /load needs preset/);
+  const c = await call('live_plugin_preset', { action: 'save', track: 'Keys' });
+  assert.match(c.text, /save needs name/);
 });
 
 test('song_list: newest first, autosave-only songs flagged, empty folders skipped', async () => {
