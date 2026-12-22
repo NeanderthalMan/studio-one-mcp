@@ -24,6 +24,7 @@ import { songControllers, controllerEdit, fileControllerEdit } from './controlle
 import { songEnvelopes, envelopeEdit, fileEnvelopeEdit } from './envelopes.js';
 import { songIo, ioEdit, fileIoEdit } from './audioio.js';
 import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
+import { fileImportAudio, liveImportAudio } from './audioimport.js';
 import { openSong, newSong, closeActiveSong, listTemplates } from './songfiles.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
 import { tempo } from './tempo.js';
@@ -765,6 +766,41 @@ server.tool(
     if (!target.open) return fileEnvelopeEdit(target.path, edit);
     envelopeEdit(readFileSync(target.path), edit, { path: target.path }); // refuse a bad request before anything is saved or closed
     return liveEditSong(call, (buf) => envelopeEdit(buf, edit, { path: target.path }), { backupAs: 'envelope' });
+  }),
+);
+
+// ---- Audio files and loops onto tracks (so-ooa.2) ----------------------------------
+// Studio One's Song/Import File always opens a dialog and no script call takes a
+// file (so-ooa.1), so these write the clip and event into the saved song (audioimport.js).
+
+const IMPORT_AUDIO = {
+  file: z.string().describe('Absolute path of a WAV or AIFF file (a loop from the Browser, Musicloops or a sound set counts if it is a .wav/.aif). The song refers to it where it is; Media/Copy External Files gathers it into the song folder'),
+  track: z.string().describe('Audio track name'),
+  position: TIME.optional().describe('Where the event starts: seconds (number) or a bar position like "9" or "9.3.1" (default the song start)'),
+  name: z.string().optional().describe('Event name (default the file name without its extension)'),
+};
+const IMPORT_HELP =
+  'Put an audio file or WAV/AIFF loop on an audio track at a song position, as dragging it in from the Browser does: the file is added to the song\'s pool (reused when it is already there) and an audio event of its full length is placed on the track (its active take when it has takes). Studio One\'s scripts cannot import a file (Song/Import File always opens a dialog), so this edits the saved song. Packed .audioloop files and .musicloop files are refused (for a music loop, put its notes on an instrument track with live_add_notes). Returns where the event landed, its length and the file\'s format, and names any events it overlaps. ';
+
+server.tool(
+  'song_import_audio',
+  IMPORT_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_import_audio; Studio One would overwrite this on its next save). The track must already be in the song. The old file is kept next to it as "<song> before-import.song.bak".',
+  { song: z.string().describe('Song title or .song path'), ...IMPORT_AUDIO },
+  guard(({ song, ...args }) => fileImportAudio(resolveSong(song).path, args)),
+);
+
+server.tool(
+  'live_import_audio',
+  IMPORT_HELP + 'For the song open in Studio One: with create: true, a track of that name that is not there yet is added first (mono or stereo to match the file) through Track/Add Audio Track and renamed. Then it checks the request against the saved file, stops the transport, saves, closes the song, writes the clip and event and reopens it, as live_reload_song does (about 10-30 s; undo history is lost; the old file is kept as "<song> before-import.song.bak"). With `song` naming a song that is not open, it edits that file on disk like song_import_audio (create needs the song open).',
+  {
+    song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'),
+    ...IMPORT_AUDIO,
+    create: z.boolean().optional().describe('Add the audio track first when the song has no track of that name'),
+  },
+  guard(async ({ song, ...args }) => {
+    const target = await ioTarget(song);
+    if (!target.open) return fileImportAudio(target.path, args);
+    return liveImportAudio(call, target.path, args);
   }),
 );
 

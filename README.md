@@ -32,6 +32,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `song_controller_edit` | Write CC and pitch bend into a closed song's parts: swells, delayed vibrato on held notes, scoops into notes, falls off them, or points. See [Controllers and pitch bend](#controllers-and-pitch-bend). |
 | `song_envelopes` | Automation envelope points in a saved song: each envelope's points, numbered, with their position and stored value. |
 | `song_envelope_edit` | Move, delete or thin the points of an existing envelope in a closed song, in place. See [Automation envelope points](#automation-envelope-points). |
+| `song_import_audio` | Put a WAV or AIFF file (a loop counts) on an audio track of a closed song, at a position in seconds or bars. See [Importing audio files and loops](#importing-audio-files-and-loops). |
 | `live_status` | Whether the bridge is reachable. Needs a song open. If not, it says why. |
 | `live_song` | The open song as it is right now, unsaved changes included: title, file path, transport (playing, recording, loop, position, tempo, loop range, precount, preroll), track count, selected tracks. |
 | `live_tracks` | Tracks with media type, colour, mixer channel, number of takes, track delay (ms), selection, and events (name, start, end, length in seconds, muted). Each instrument track also says which **instrument** it plays: the instance (`"Mai Tai 2"`), its rack number and preset, and the label of that instrument's audio channel, which is where the track actually sounds. Tracks playing the same instance name each other (`sharedWith`), so a track wired to another track's instrument shows up. |
@@ -81,6 +82,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_create_part` | Make an instrument part (MIDI clip) on an instrument track from a start to an end (seconds or bars), and optionally fill it with notes. Works on an empty track. Note beats count from the start of the part. One undo removes the part and its notes. |
 | `live_edit_controllers` | `song_controller_edit` for the song open in Studio One: it saves, closes, writes the parts and reopens the song, like `live_reload_song`. |
 | `live_edit_envelope` | `song_envelope_edit` for the song open in Studio One: it saves, closes, writes the envelope and reopens the song, like `live_reload_song`. |
+| `live_import_audio` | `song_import_audio` for the song open in Studio One, and with `create: true` it adds the audio track first (mono or stereo to match the file). It saves, closes, writes the clip and event and reopens the song, like `live_reload_song`. |
 | `live_add_notes` | Add notes to one part of an instrument track, by number or name, even an empty one. Beats count from the start of that part. Use this instead of `live_edit_notes` add on a track with more than one part, since that adds into the first. |
 | `live_track_edit` | By track name: rename, recolour (`"#rrggbb"`), remove, **move** it before or after another track, **route** its output to a bus or output, move it into a **folder** (creating the folder if asked), **rename its events** (numbered in time order if asked), set the track **delay** in ms (one undo reverts it), or set which **instrument** an instrument track plays (one already in the song, by rack number, instance name or audio channel name; the result shows before and after). Rename and colour are not on the undo stack; route and instrument are set back with the "before" value they return; remove, move, folder and event renames undo. Move, route, folder, event renames and instrument run through the **MCP Track Edit** task in the extension. |
 | `live_bounce` | Bounce all events on a track, in place or to a new track (the originals are muted), without dialogs. One undo reverts it; the rendered file stays in the song's Bounces folder. Mixdown and stem export open dialogs, so they are not offered. |
@@ -364,6 +366,21 @@ The format comes from a song Studio One 5.5.2 saved after a Write-mode volume pa
 - `value` runs 0–1 and is stored as a float32 inside a float64. Pan is bipolar, with 0.5 at centre. Volume values are given as stored, not in dB.
 - Studio One draws straight lines between points, and writes a step as two points at one position.
 
+### Importing audio files and loops
+
+Studio One 5.5.2 gives scripts no way to put a file on a track. The survey for so-ooa.1 tried the routes in order. Song/Import File declares no arguments, so it always opens its file dialog. In the edit task and the bridge, `AudioFunctions` can add tracks and empty events but nothing there takes a file, and `createFunctions` returns null for the media pool. So `song_import_audio` and `live_import_audio` take the third route and write the song file:
+
+- `Song/mediapool.xml` gets an `<AudioClip>` in the pool's Audio folder, with the file's URL and its `format` (`frameCount`, `sampleRate`, `numChannels`, `bitDepth`), read from the file's own WAV or AIFF header. If the pool already has a clip for that file, it is reused and its `useCount` goes up.
+- `Song/song.xml` gets an `<AudioEvent clipID start length name>` on the named audio track, in its active take when it has takes. `start` and `length` are in quarter-note beats. The length is the file's duration run through the song's tempo map, so an event that crosses a tempo change still ends where the audio does.
+
+The song refers to the file where it is, the way it does when you drag one in from outside the song folder. Media/Copy External Files gathers it into the song's Media folder. The edited song is read back before it is written. The tool returns where the event landed, how long it is, the file's format, and which events on the track it overlaps.
+
+For the open song, `live_import_audio` goes the `live_reload_song` way: save, close, write, reopen. Undo history is lost, and the old file is kept as `<song> before-import.song.bak`. With `create: true`, a track that is not there yet is made live first through Track/Add Audio Track, mono or stereo to match the file, and renamed. It is made live because a new track needs a mixer channel that only Studio One makes. The track is then saved with the song before the event is written. For the same reason, `song_import_audio` on a closed song needs the track to exist already.
+
+Loops: a WAV or AIFF loop from the Browser, a sound set or Musicloops imports like any other file. Two kinds are refused. A packed `.audioloop` holds its audio inside its own container, which would have to be unpacked to a WAV first. A `.musicloop` is notes and an instrument, not audio, so its notes go on an instrument track through `live_add_notes`. Loops that live only inside a sound set's package have no file of their own to give, so they cannot be imported this way either.
+
+The clip and event follow the shape the so-ooa.1 survey found in songs Studio One 5.5.2 saved: the clip's URL and format, and the event's clip, start, length and name. Studio One's own clips also carry a `tempoMap`, which is left out here. The tests check the written song with this project's reader. Opening a written song in Studio One had not been tried when this was added (so-ooa.2 was done on a machine without it).
+
 ## Format notes (`.song`)
 
 These were verified on songs saved by Studio One 5.5.2:
@@ -413,7 +430,8 @@ The Professional-only items were never probed on a Professional install, so whet
 | Envelope points, live (create, read, move, thin) | `EnvelopeFunctions.createEvent` makes no point type. The editor's envelope calls need a mouse hit, and `track.envelopes` exposes only `isEmpty()`. Writing in Write mode (`live_write_automation`) remains, and existing points are read, moved, deleted and thinned in the `.song` (`song_envelopes`, `song_envelope_edit`, `live_edit_envelope`). | so-hhn.2, so-hhn.3 |
 | Export Mixdown and Export Stems | Neither command declares arguments, so both always open their dialogs. `live_bounce` writes per-track files, but they carry no master-bus processing. | so-ooa.4 |
 | Studio One's own MIDI file import and export | Import File and Export Selection open dialogs, and no Export MIDI File command exists. MIDI files are converted in Node and go through the note tools instead. | so-ooa.3 |
-| Importing an audio file live | Import File opens a file dialog, and no script function takes a file. A `.song` edit plus reload is the route. | so-ooa.2 |
+| Importing an audio file live | Import File opens a file dialog, and no script function takes a file. A `.song` edit plus reload is the route (`song_import_audio`, `live_import_audio`). | so-ooa.2 |
+| Packed `.audioloop` loops and package-only sound-set loops | An `.audioloop` keeps its audio inside its own container, which would have to be unpacked to a WAV first. A sound-set loop with no file of its own has no path to give. WAV and AIFF loops import. | so-ooa.2 |
 | Audio buffer size | It is stored only in `AudioEngine.settings`, which Studio One rewrites itself while running. There is no live object, so it is set only in Options. | so-ciz.7 |
 | Changing the audio device live | There is no audio-device object for scripts, so the device can only be read from `AudioEngine.settings`. Editing that file with Studio One closed has not been verified. | so-d4c.10 |
 | Changing the song's sample rate | The Song Setup dialog also converts the song's media. Editing the file would leave the media at the old rate. | so-ciz.3 |

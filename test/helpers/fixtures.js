@@ -150,3 +150,53 @@ export function fixture(opts = {}) {
   return writeSong(join(mkdtempSync(join(tmpdir(), 's1mcp-')), 'Fixture Song.song'), opts);
 }
 
+
+// A WAV of silence with this format (only the header matters to the importer).
+export function writeWav(path, { channels = 1, sampleRate = 44100, bits = 16, frames = 44100, extraChunk = true } = {}) {
+  mkdirSync(dirname(path), { recursive: true });
+  const blockAlign = channels * (bits / 8);
+  const data = Buffer.alloc(frames * blockAlign);
+  const fmt = Buffer.alloc(24);
+  fmt.write('fmt ', 0, 'latin1');
+  fmt.writeUInt32LE(16, 4);
+  fmt.writeUInt16LE(bits === 32 ? 3 : 1, 8);
+  fmt.writeUInt16LE(channels, 10);
+  fmt.writeUInt32LE(sampleRate, 12);
+  fmt.writeUInt32LE(sampleRate * blockAlign, 16);
+  fmt.writeUInt16LE(blockAlign, 20);
+  fmt.writeUInt16LE(bits, 22);
+  // An odd-length chunk before the data, padded to even, as Studio One's loops carry.
+  const extra = extraChunk ? Buffer.concat([Buffer.from('LIST', 'latin1'), Buffer.from([3, 0, 0, 0]), Buffer.from('abc\0', 'latin1')]) : Buffer.alloc(0);
+  const dataHead = Buffer.alloc(8);
+  dataHead.write('data', 0, 'latin1');
+  dataHead.writeUInt32LE(data.length, 4);
+  const body = Buffer.concat([Buffer.from('WAVE', 'latin1'), fmt, extra, dataHead, data]);
+  const riff = Buffer.alloc(8);
+  riff.write('RIFF', 0, 'latin1');
+  riff.writeUInt32LE(body.length, 4);
+  writeFileSync(path, Buffer.concat([riff, body]));
+  return path;
+}
+
+// An AIFF header: COMM with an 80-bit sample rate, then an SSND of silence.
+export function writeAiff(path, { channels = 2, sampleRate = 48000, bits = 24, frames = 48000 } = {}) {
+  mkdirSync(dirname(path), { recursive: true });
+  const comm = Buffer.alloc(26);
+  comm.write('COMM', 0, 'latin1');
+  comm.writeUInt32BE(18, 4);
+  comm.writeUInt16BE(channels, 8);
+  comm.writeUInt32BE(frames, 10);
+  comm.writeUInt16BE(bits, 14);
+  const exp = Math.floor(Math.log2(sampleRate));
+  comm.writeUInt16BE(16383 + exp, 16);
+  comm.writeUInt32BE(Math.round(sampleRate * 2 ** (31 - exp)) >>> 0, 18);
+  const ssnd = Buffer.alloc(16);
+  ssnd.write('SSND', 0, 'latin1');
+  ssnd.writeUInt32BE(8, 4);
+  const body = Buffer.concat([Buffer.from('AIFF', 'latin1'), comm, ssnd]);
+  const form = Buffer.alloc(8);
+  form.write('FORM', 0, 'latin1');
+  form.writeUInt32BE(body.length, 4);
+  writeFileSync(path, Buffer.concat([form, body]));
+  return path;
+}
