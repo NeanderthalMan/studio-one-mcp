@@ -34,10 +34,19 @@ export function pickMidiPort(names, preferred = process.env.STUDIO_ONE_MCP_MIDI_
   return names.find((n) => /iac/i.test(n)) || names.find((n) => /studio-one-mcp|loopmidi/i.test(n)) || null;
 }
 
+// The app's executable inside its bundle: "studioapp" for Studio One 5–7, "Studio"
+// for Fender Studio Pro 8 (/Applications/Studio Pro 8.app/Contents/MacOS/Studio),
+// "Studio Pro" seen in some builds. pgrep -f matches it against the full command
+// line (an extended regex), anchored on the bundle path so Android Studio's
+// lowercase "studio" and the like don't count.
+export const MAC_STUDIO_PROCESS = '\\.app/Contents/MacOS/(studioapp|Studio( Pro)?)( |$)';
+// tasklist image names: "Studio One.exe", "Studio Pro.exe" or plain "Studio.exe".
+export const WINDOWS_STUDIO_PROCESS = /^Studio( One| Pro)?\.exe\b|Studio One|Studio Pro/im;
+
 export function studioOneRunning() {
   try {
-    if (isMac) return execFileSync('pgrep', ['-x', 'studioapp'], { encoding: 'utf8' }).trim().length > 0;
-    if (isWindows) return /Studio One|Studio Pro/i.test(execFileSync('tasklist', { encoding: 'utf8' }));
+    if (isMac) return execFileSync('pgrep', ['-f', MAC_STUDIO_PROCESS], { encoding: 'utf8' }).trim().length > 0;
+    if (isWindows) return WINDOWS_STUDIO_PROCESS.test(execFileSync('tasklist', { encoding: 'utf8' }));
   } catch {
     return false;
   }

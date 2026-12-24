@@ -10,9 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { installDevice, deviceBuild, deviceStatus, deviceTarget, fileUrl, readDeviceConfig, editTasksStatus, editTasksTarget } from '../src/setup/device.js';
 import { rmSync } from 'node:fs';
 import { zipSync, unzipSync, strToU8 } from 'fflate';
-import { pickMidiPort, serverEntry, claudeCodeAddArgs, mergeDesktopConfig, readDesktopConfig, serverPath, runningFromNpx } from '../src/setup/checks.js';
+import { MAC_STUDIO_PROCESS, WINDOWS_STUDIO_PROCESS, pickMidiPort, serverEntry, claudeCodeAddArgs, mergeDesktopConfig, readDesktopConfig, serverPath, runningFromNpx } from '../src/setup/checks.js';
 import { version } from '../src/version.js';
 import { formatReport, bridgeBuildCheck } from '../src/setup/doctor.js';
+import { envPaths } from '../src/paths.js';
 
 const tmp = (p) => mkdtempSync(join(tmpdir(), p));
 
@@ -168,4 +169,36 @@ test('cli: setup --dry-run --yes changes nothing', () => {
   const r = run(['setup', '--dry-run', '--yes', '--profile', profile], { STUDIO_ONE_MCP_HOME: tmp('s1home-') });
   assert.match(r.out, /would install the device/);
   assert.equal(existsSync(deviceTarget(profile)), false);
+});
+
+test('doctor finds Studio One 5–7 and Fender Studio Pro 8 running on macOS (#17)', () => {
+  const re = new RegExp(MAC_STUDIO_PROCESS);
+  assert.ok(re.test('/Applications/Studio One 5.app/Contents/MacOS/studioapp'));
+  assert.ok(re.test('/Applications/Studio Pro 8.app/Contents/MacOS/Studio'));
+  assert.ok(re.test('/Applications/Studio Pro 8.app/Contents/MacOS/Studio -psn_0_12345'));
+  assert.ok(re.test('/Applications/Studio Pro 8.app/Contents/MacOS/Studio Pro'));
+  assert.ok(!re.test('/Applications/Android Studio.app/Contents/MacOS/studio'));
+  assert.ok(!re.test('/Applications/Studio Pro 8.app/Contents/MacOS/StudioHelper'));
+  assert.ok(!re.test('node /usr/local/bin/studio-one-mcp doctor'));
+});
+
+test('doctor finds Studio One and Studio Pro in a Windows tasklist', () => {
+  const list = (name) => `Image Name                     PID Session Name\n${name}                 4242 Console\n`;
+  assert.ok(WINDOWS_STUDIO_PROCESS.test(list('Studio One.exe')));
+  assert.ok(WINDOWS_STUDIO_PROCESS.test(list('Studio Pro.exe')));
+  assert.ok(WINDOWS_STUDIO_PROCESS.test(list('Studio.exe')));
+  assert.ok(!WINDOWS_STUDIO_PROCESS.test(list('explorer.exe')));
+});
+
+test('env folder lists split on the platform separator, keeping Windows drive letters (#2)', () => {
+  try {
+    process.env.STUDIO_ONE_MCP_TEST_PATHS = 'D:\\Songs;E:\\More Songs';
+    assert.deepEqual(envPaths('STUDIO_ONE_MCP_TEST_PATHS', ';'), ['D:\\Songs', 'E:\\More Songs']);
+    process.env.STUDIO_ONE_MCP_TEST_PATHS = '/a/b::/c';
+    assert.deepEqual(envPaths('STUDIO_ONE_MCP_TEST_PATHS', ':'), ['/a/b', '/c']);
+    delete process.env.STUDIO_ONE_MCP_TEST_PATHS;
+    assert.deepEqual(envPaths('STUDIO_ONE_MCP_TEST_PATHS'), []);
+  } finally {
+    delete process.env.STUDIO_ONE_MCP_TEST_PATHS;
+  }
 });
