@@ -18,7 +18,7 @@ import { pluginParamNames } from './plugins.js';
 import { notePlugins, addNoteFx, noteFxParams, removeNoteFx, noteFxBridge } from './notefx.js';
 import { instrumentParams, setInstrumentParam } from './instrumentparams.js';
 import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets, loadSounds } from './instruments.js';
-import { songMixer, mixEdit, fileMixEdit } from './mixfile.js';
+import { songMixer, mixEdit, fileMixEdit, liveAddSendTo } from './mixfile.js';
 import { songChords, chordEdit, fileChordEdit, QUALITIES } from './chordfile.js';
 import { songControllers, controllerEdit, fileControllerEdit } from './controllers.js';
 import { songEnvelopes, envelopeEdit, fileEnvelopeEdit } from './envelopes.js';
@@ -567,9 +567,19 @@ server.tool(
 
 server.tool(
   'live_add_send',
-  "Add an effect send to a channel in the running Studio One: Studio One makes a new FX channel with the plug-in (by name, from live_plugins) and a send to it, e.g. a reverb or delay send. Returns the FX channel and the channel's sends (set the level with live_set_send). To send to an existing bus or FX channel use live_reload_song with sends (a song-file edit). Not reliably undone by live_undo, so ask before adding when the user has not clearly asked for it.",
-  { channel: z.string().describe('Exact channel label'), plugin: z.string().describe('Effect for the new FX channel, e.g. "Room Reverb", "Analog Delay"') },
-  guard((a) => addFxSend(call, a)),
+  "Add a send to a channel in the running Studio One. With plugin: Studio One makes a new FX channel with that plug-in (by name, from live_plugins) and a send to it, e.g. a reverb or delay send; returns the FX channel and the channel's sends (set the level with live_set_send). Not reliably undone by live_undo, so ask before adding when the user has not clearly asked for it. With to: a send to a bus or FX channel that already exists. Studio One's scripts cannot add one, so this stops the transport, saves, closes the song, writes the send into the file and reopens it, as live_reload_song does (about 10-30 s; undo history is lost; the old file is kept as \"<song> before-send.song.bak\"). A send already there has its level / pre-fader set instead. Returns the channel's sends from the reopened song. Give plugin or to, not both.",
+  {
+    channel: z.string().describe('Exact channel label'),
+    plugin: z.string().optional().describe('Effect for a new FX channel, e.g. "Room Reverb", "Analog Delay"'),
+    to: z.string().optional().describe('Label of an existing bus or FX channel to send to'),
+    level_db: z.number().max(10).optional().describe('With to: send level in dB (default -inf, i.e. silent until raised)'),
+    prefader: z.boolean().optional().describe('With to: pre-fader send'),
+  },
+  guard(({ channel, plugin, to, level_db, prefader }) => {
+    if (!plugin === !to) throw new Error('Give plugin (a new FX channel) or to (an existing bus or FX channel), not both');
+    if (plugin && (level_db !== undefined || prefader !== undefined)) throw new Error("level_db and prefader go with to; set a new FX send's level with live_set_send");
+    return to ? liveAddSendTo(call, { channel, to, level_db, prefader }) : addFxSend(call, { channel, plugin });
+  }),
 );
 
 server.tool(

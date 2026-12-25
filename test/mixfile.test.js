@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { strToU8 } from 'fflate';
-import { songMixer, mixEdit, fileMixEdit, parseMixer, MIXER } from '../src/mixfile.js';
+import { songMixer, mixEdit, fileMixEdit, parseMixer, MIXER, liveAddSendTo } from '../src/mixfile.js';
 import { readArchive, writeArchive } from '../src/instruments.js';
 import { liveEditSong, closesSong } from '../src/reload.js';
 import { fakeStudioOne } from './helpers/studioone.js';
@@ -150,6 +150,26 @@ test('live: the reload pass applies routes and sends; with nothing to change it 
   assert.deepEqual(plain.log, ['song', 'command Transport/Stop', 'command File/Save?', 'closeSong', 'reopen true', 'song']);
   assert.equal(again.reopened, true);
   assert.equal(again.backup, undefined);
+  assert.deepEqual(readFileSync(path), before);
+});
+
+test('live_add_send to: a send to an existing FX channel, through the reload pass (#4)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 's1sendto-'));
+  const path = join(dir, 'Tune.song');
+  writeFileSync(path, song());
+  const s1 = fakeStudioOne(path);
+  const r = await liveAddSendTo(s1.call, { channel: 'Bass', to: 'Verb', level_db: -12 }, s1.opts);
+  assert.equal(r.reopened, true);
+  assert.equal(r.channel, 'Bass');
+  assert.equal(r.backup, join(dir, 'Tune before-send.song.bak'));
+  assert.deepEqual(r.sends, [{ to: 'Verb', levelDb: -12, prefader: false }]);
+  assert.deepEqual(r.changes, [{ send: 'Bass', to: 'Verb', levelDb: -12, prefader: false, added: 'Send01' }]);
+
+  // A bad target is refused before the song is closed, and nothing is written.
+  const before = readFileSync(path);
+  const s2 = fakeStudioOne(path);
+  await assert.rejects(liveAddSendTo(s2.call, { channel: 'Bass', to: 'Nope' }, s2.opts), /no channel named "Nope"/);
+  assert.ok(!s2.log.includes('closeSong'), 'the song stays open');
   assert.deepEqual(readFileSync(path), before);
 });
 
