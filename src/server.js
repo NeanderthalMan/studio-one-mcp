@@ -22,6 +22,7 @@ import { songMixer, mixEdit, fileMixEdit, liveAddSendTo } from './mixfile.js';
 import { songChords, chordEdit, fileChordEdit, QUALITIES } from './chordfile.js';
 import { songControllers, controllerEdit, fileControllerEdit } from './controllers.js';
 import { songPartNotes, fileNoteEdit, partEdits } from './notefile.js';
+import { songPluginState, filePluginStateEdit, filePluginTransplant, pluginStateEdit, pluginTransplant } from './pluginstate.js';
 import { songEnvelopes, envelopeEdit, fileEnvelopeEdit } from './envelopes.js';
 import { songIo, ioEdit, fileIoEdit } from './audioio.js';
 import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
@@ -790,6 +791,66 @@ server.tool(
   guard(({ song, ...edits }) => fileNoteEdit(resolveSong(song).path, edits)),
 );
 
+// ---- A plug-in's saved state (so-5nm.2, ported from studio-one-file) --------------
+// Text-state plug-ins (Toontrack EZdrummer 3, EZbass, EZkeys 2) edited
+// parameter by parameter, and any plug-in's whole state carried between songs.
+
+const PLUGIN_AT = {
+  track: z.string().optional().describe('An instrument track, for its instrument'),
+  channel: z.string().optional().describe('Instead of track: the mixer channel label of an insert'),
+  slot: z.number().int().min(0).optional().describe('With channel: the insert slot, 0 = first (as live_inserts numbers them)'),
+};
+const PLUGIN_SET = z
+  .array(
+    z.object({
+      path: z.string().optional().describe('The block path, as song_plugin_state lists it (e.g. "SAMPLER/HQ"); default the top level'),
+      key: z.string().describe('The parameter key'),
+      value: z.string().describe('The new value, as text in the state\'s own units (quotes included where the state has them)'),
+      occurrence: z.number().int().min(1).optional().describe('Which one, when the same path and key repeat (default 1)'),
+    }),
+  )
+  .min(1);
+const PLUGIN_FROM = z
+  .object({
+    song: z.string().optional().describe('The song to take the state from (title or .song path)'),
+    track: z.string().optional().describe('In that song: the instrument track'),
+    channel: z.string().optional().describe('In that song: the mixer channel of an insert'),
+    slot: z.number().int().min(0).optional().describe('In that song: the insert slot'),
+    file: z.string().optional().describe('Instead of a song: a .vstpreset file'),
+  })
+  .describe('Where the state comes from: a plug-in in another song, or a .vstpreset file');
+const PLUGIN_STATE_HELP =
+  "Changes parameters in the saved state of a plug-in whose state is text: Toontrack EZdrummer 3, EZbass and EZkeys 2 (the only ones this edits). Paths, keys and current values come from song_plugin_state. Only that one state file in the song changes; the VST3 container around it is rebuilt with its other chunks byte for byte, and the result is read back before it is saved. ";
+const TRANSPLANT_HELP =
+  "Replaces a plug-in's whole saved state with another's: the same plug-in in another song, or a .vstpreset file. This is how to carry a sound built in one song into another for plug-ins whose state is opaque (Kontakt and most VST3s). The plug-in must be the same one (class id), unless force; a state made for another plug-in will not load. ";
+const transplantRequest = ({ from, ...req }) => ({ ...req, from: from?.song ? { ...from, song: resolveSong(from.song).path } : from });
+
+server.tool(
+  'song_plugin_state',
+  "A plug-in's saved state in a song: whether it can be edited here and, for text states (Toontrack EZdrummer 3, EZbass, EZkeys 2), every parameter with its block path, key and value. The plug-in is a track's instrument (track) or an insert (channel and slot). Without `song`, the last save of the song open in Studio One. Studio One's own plug-ins have live_plugin_params instead.",
+  {
+    song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'),
+    ...PLUGIN_AT,
+    filter: z.string().optional().describe('Only parameters whose path or key contains this'),
+    limit: z.number().int().min(1).optional().describe('At most this many parameters (default 500)'),
+  },
+  guard(async ({ song, ...opts }) => songPluginState(song ? resolveSong(song).path : await openSongPath(), opts)),
+);
+
+server.tool(
+  'song_plugin_state_edit',
+  PLUGIN_STATE_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_reload_song with plugin_state; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-plugin.song.bak".',
+  { song: z.string().describe('Song title or .song path'), ...PLUGIN_AT, set: PLUGIN_SET.describe('Parameters to change, in order') },
+  guard(({ song, ...edits }) => filePluginStateEdit(resolveSong(song).path, edits)),
+);
+
+server.tool(
+  'song_plugin_transplant',
+  TRANSPLANT_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_reload_song with transplant). The old file is kept next to it as "<song> before-plugin.song.bak".',
+  { song: z.string().describe('Song title or .song path of the song to change'), ...PLUGIN_AT, from: PLUGIN_FROM, force: z.boolean().optional().describe('Write it even if the plug-ins differ') },
+  guard(({ song, ...req }) => filePluginTransplant(resolveSong(song).path, transplantRequest(req))),
+);
+
 // ---- Automation envelope points (so-hhn.3) ---------------------------------------
 // Studio One's scripts cannot reach a live envelope's points (so-hhn.1), so these
 // edit Envelopes/<channel>/<parameter>.envelopex in the saved song (format in envelopes.js).
@@ -922,7 +983,7 @@ server.tool(
 server.tool(
   'live_reload_song',
   "The safe way to close and reopen the song open in Studio One, optionally changing it in between: stops the transport, saves (when there is anything to save), closes the song through the bridge (deferred: File/Close run from a script crashed Studio One), applies routes, sends and sounds to the saved file, opens it again and waits for it (about 10-30 s). " +
-    MIX_HELP + 'sounds as in live_load_sounds. chords / chords_from_notes write the chord track as song_chord_edit does. notes add, delete and change notes as song_note_edit does (ids from song_part_notes after a save); controllers write or remove controller points as song_controller_edit does. Everything is checked against the saved file before the song is closed; the old file is kept as "<song> before-edit.song.bak". Undo history is lost. With nothing to change it just reloads the song from disk.',
+    MIX_HELP + 'sounds as in live_load_sounds. chords / chords_from_notes write the chord track as song_chord_edit does. notes add, delete and change notes as song_note_edit does (ids from song_part_notes after a save); controllers write or remove controller points as song_controller_edit does. plugin_state sets text-state plug-in parameters as song_plugin_state_edit does; transplant carries whole plug-in states as song_plugin_transplant does. Everything is checked against the saved file before the song is closed; the old file is kept as "<song> before-edit.song.bak". Undo history is lost. With nothing to change it just reloads the song from disk.',
   {
     routes: ROUTES.optional(),
     sends: SENDS.optional(),
@@ -931,13 +992,34 @@ server.tool(
     chords_from_notes: z.boolean().optional().describe('Fill the chord track from the notes, as song_chord_edit from_notes'),
     notes: z.array(z.object(NOTE_EDIT)).optional().describe('Note edits, one entry per track (or part), as song_note_edit takes them'),
     controllers: z.array(z.object(CONTROLLER_EDIT)).optional().describe('Controller edits, one entry per track (or part), as song_controller_edit takes them'),
+    plugin_state: z.array(z.object({ ...PLUGIN_AT, set: PLUGIN_SET })).optional().describe('Plug-in parameter edits, one entry per plug-in, as song_plugin_state_edit takes them'),
+    transplant: z.array(z.object({ ...PLUGIN_AT, from: PLUGIN_FROM, force: z.boolean().optional() })).optional().describe('Whole plug-in states to carry in, as song_plugin_transplant takes them'),
   },
-  guard(async ({ routes = [], sends = [], sounds = [], chords = [], chords_from_notes = false, notes = [], controllers = [] }) => {
+  guard(async ({ routes = [], sends = [], sounds = [], chords = [], chords_from_notes = false, notes = [], controllers = [], plugin_state = [], transplant = [] }) => {
     const resolveSongPath = (s) => resolveSong(s).path;
     const chordEdits = chords.length ? { chords } : chords_from_notes ? { from_notes: true } : null;
-    // Note and controller edits are checked against the saved file before anything is closed.
-    if (notes.length || controllers.length) partEdits(readFileSync(await openSongPath()), { notes, controllers });
-    const edit = routes.length || sends.length || sounds.length || chordEdits || notes.length || controllers.length
+    const transplants = transplant.map(transplantRequest);
+    const pluginEdits = (buf) => {
+      const out = {};
+      for (const e of plugin_state) {
+        const { buffer, ...report } = pluginStateEdit(buf, e);
+        buf = buffer;
+        (out.pluginState ||= []).push(report);
+      }
+      for (const e of transplants) {
+        const { buffer, ...report } = pluginTransplant(buf, e);
+        buf = buffer;
+        (out.transplant ||= []).push(report);
+      }
+      return { buffer: buf, ...out };
+    };
+    // Note, controller and plug-in edits are checked against the saved file before anything is closed.
+    if (notes.length || controllers.length || plugin_state.length || transplants.length) {
+      const saved = readFileSync(await openSongPath());
+      partEdits(saved, { notes, controllers });
+      pluginEdits(saved);
+    }
+    const edit = routes.length || sends.length || sounds.length || chordEdits || notes.length || controllers.length || plugin_state.length || transplants.length
       ? (buf) => {
           const out = {};
           if (sounds.length) ({ buffer: buf, loaded: out.loaded } = loadSounds(buf, sounds, { resolveSongPath }));
@@ -949,6 +1031,11 @@ server.tool(
           }
           if (notes.length || controllers.length) {
             const { buffer, ...report } = partEdits(buf, { notes, controllers });
+            buf = buffer;
+            Object.assign(out, report);
+          }
+          if (plugin_state.length || transplants.length) {
+            const { buffer, ...report } = pluginEdits(buf);
             buf = buffer;
             Object.assign(out, report);
           }

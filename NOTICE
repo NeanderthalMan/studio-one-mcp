@@ -8,10 +8,14 @@ permission (https://github.com/NeanderthalMan/studio-one-mcp/issues/5).
 No Python code is bundled.
 
 Ported files:
-  src/chords.js     chord-track format, key and chord estimation
-                    (songfile/chords.py)
-  src/notefile.js   note format and note editing rules
-                    (songfile/musicx.py, songfile/editing.py)
+  src/chords.js       chord-track format, key and chord estimation
+                      (songfile/chords.py)
+  src/notefile.js     note format and note editing rules
+                      (songfile/musicx.py, songfile/editing.py)
+  src/pluginstate.js  VST3 preset container, Toontrack (EZdrummer 3, EZbass,
+                      EZkeys 2) state editing, whole-state transplant
+                      (songfile/vstpreset.py, songfile/preset_drivers.py,
+                      songfile/song.py)
 
 MIT License, as studio-one-file ships it:
 
