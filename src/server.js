@@ -21,6 +21,7 @@ import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets, loadSound
 import { songMixer, mixEdit, fileMixEdit, liveAddSendTo } from './mixfile.js';
 import { songChords, chordEdit, fileChordEdit, QUALITIES } from './chordfile.js';
 import { songControllers, controllerEdit, fileControllerEdit } from './controllers.js';
+import { songPartNotes, fileNoteEdit, partEdits } from './notefile.js';
 import { songEnvelopes, envelopeEdit, fileEnvelopeEdit } from './envelopes.js';
 import { songIo, ioEdit, fileIoEdit } from './audioio.js';
 import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
@@ -695,10 +696,14 @@ const CONTROLLER_EDIT = {
   part: z.number().int().min(1).optional().describe("Only this part of the track, counted from 1 in time order (default every part)"),
   bend_range: z.number().positive().max(48).optional().describe("The instrument's pitch bend range in semitones (default 2), to turn semitones into bend values"),
   shapes: CONTROLLER_SHAPES.optional(),
+  remove: z
+    .array(z.object({ controller: LANE, from: TIME.optional().describe('Song position; default the start of the part'), to: TIME.optional().describe('Song position, inclusive; default the end of the part') }))
+    .optional()
+    .describe("Points to delete: every point of the lane between from and to. Runs before shapes, so remove + points changes a stretch"),
   clear: z.array(LANE).optional().describe('Lanes to remove from the part(s) before writing'),
 };
 const CONTROLLER_HELP =
-  'Writes MIDI controller (CC) and pitch bend points into the parts of an instrument track: swells (ramp), delayed vibrato on held notes, scoops into notes and falls off them, or points. Positions are song positions (seconds, or "bar.beat"); values are 0-127, and semitones for pitch bend. Studio One\'s scripts cannot create controller events, so this edits the part in the saved song (Performances/*.musicx); notes and every other lane are kept byte for byte, and the result is read back before it is saved. Parts that share their notes (copies made with Alt-drag shared) change together. ';
+  'Writes MIDI controller (CC) and pitch bend points into the parts of an instrument track: swells (ramp), delayed vibrato on held notes, scoops into notes and falls off them, or points; or deletes the points of a stretch (remove). Positions are song positions (seconds, or "bar.beat"); values are 0-127, and semitones for pitch bend. Studio One\'s scripts cannot create controller events, so this edits the part in the saved song (Performances/*.musicx); notes and every other lane are kept byte for byte, and the result is read back before it is saved. Parts that share their notes (copies made with Alt-drag shared) change together. ';
 
 server.tool(
   'song_controllers',
@@ -729,6 +734,60 @@ server.tool(
     controllerEdit(readFileSync(target.path), edits, { path: target.path }); // refuse a bad request before anything is saved or closed
     return liveEditSong(call, (buf) => controllerEdit(buf, edits, { path: target.path }), { backupAs: 'controllers' });
   }),
+);
+
+// ---- Notes in parts, in the saved song (so-5nm.3, ported from studio-one-file) ------
+// The file path for notes: add, delete and change them in the part's
+// Performances/*.musicx (format in notefile.js). live_add_notes / live_edit_notes
+// work on the open song through the bridge; this works with no Studio One running.
+
+const NOTE_EDIT = {
+  track: z.string().describe('Instrument track name (or a unique part of one)'),
+  part: z.number().int().min(1).optional().describe('The part, counted from 1 in time order. Needed for delete and update when the track has more than one part; an add without it goes to the part that covers its position'),
+  add: z
+    .array(
+      z.object({
+        at: TIME.describe('Song position: seconds, or "bar.beat" / "bar.beat.sixteenth"'),
+        pitch: z.number().int().min(0).max(127).describe('MIDI note number (60 is C3 in Studio One)'),
+        length: z.number().positive().describe('Length in beats (quarter notes)'),
+        velocity: z.number().min(1).max(127).optional().describe('1-127 (default 100)'),
+      }),
+    )
+    .optional()
+    .describe('Notes to add; each gets the next free id'),
+  delete: z.array(z.number().int()).optional().describe('Ids of notes to delete, as song_part_notes lists them'),
+  update: z
+    .array(
+      z.object({
+        id: z.number().int().describe('The note, by its id from song_part_notes'),
+        at: TIME.optional().describe('New song position'),
+        pitch: z.number().int().min(0).max(127).optional(),
+        length: z.number().positive().optional().describe('New length in beats'),
+        velocity: z.number().min(1).max(127).optional(),
+      }),
+    )
+    .optional()
+    .describe('Notes to change; fields left out stay as they are'),
+};
+const NOTE_HELP =
+  "Adds, deletes and changes notes in an instrument part, in the saved song's own file for the part (Performances/*.musicx): ids are the note ids song_part_notes lists, positions are song positions, lengths are beats. Ids are kept, a new note gets the next free one, and every note and controller the edit does not touch is kept byte for byte; the result is read back before it is saved. A note has to start inside a part (this does not make or lengthen parts). Parts that share their notes change together. ";
+
+server.tool(
+  'song_part_notes',
+  'The notes of an instrument track in a saved song, part by part, each with its id (for song_note_edit and live_reload_song notes), pitch, velocity 1-127, song position and length. Without `song`, the last save of the song open in Studio One.',
+  {
+    song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'),
+    track: z.string().describe('Instrument track name (or a unique part of one)'),
+    part: z.number().int().min(1).optional().describe('Only this part, counted from 1'),
+  },
+  guard(async ({ song, ...opts }) => songPartNotes(song ? resolveSong(song).path : await openSongPath(), opts)),
+);
+
+server.tool(
+  'song_note_edit',
+  NOTE_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_reload_song with notes, or live_edit_notes; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-notes.song.bak".',
+  { song: z.string().describe('Song title or .song path'), ...NOTE_EDIT },
+  guard(({ song, ...edits }) => fileNoteEdit(resolveSong(song).path, edits)),
 );
 
 // ---- Automation envelope points (so-hhn.3) ---------------------------------------
@@ -863,18 +922,22 @@ server.tool(
 server.tool(
   'live_reload_song',
   "The safe way to close and reopen the song open in Studio One, optionally changing it in between: stops the transport, saves (when there is anything to save), closes the song through the bridge (deferred: File/Close run from a script crashed Studio One), applies routes, sends and sounds to the saved file, opens it again and waits for it (about 10-30 s). " +
-    MIX_HELP + 'sounds as in live_load_sounds. chords / chords_from_notes write the chord track as song_chord_edit does. Everything is checked against the saved file before the song is closed; the old file is kept as "<song> before-edit.song.bak". Undo history is lost. With nothing to change it just reloads the song from disk.',
+    MIX_HELP + 'sounds as in live_load_sounds. chords / chords_from_notes write the chord track as song_chord_edit does. notes add, delete and change notes as song_note_edit does (ids from song_part_notes after a save); controllers write or remove controller points as song_controller_edit does. Everything is checked against the saved file before the song is closed; the old file is kept as "<song> before-edit.song.bak". Undo history is lost. With nothing to change it just reloads the song from disk.',
   {
     routes: ROUTES.optional(),
     sends: SENDS.optional(),
     sounds: SOUNDS.optional(),
     chords: CHORDS.optional(),
     chords_from_notes: z.boolean().optional().describe('Fill the chord track from the notes, as song_chord_edit from_notes'),
+    notes: z.array(z.object(NOTE_EDIT)).optional().describe('Note edits, one entry per track (or part), as song_note_edit takes them'),
+    controllers: z.array(z.object(CONTROLLER_EDIT)).optional().describe('Controller edits, one entry per track (or part), as song_controller_edit takes them'),
   },
-  guard(({ routes = [], sends = [], sounds = [], chords = [], chords_from_notes = false }) => {
+  guard(async ({ routes = [], sends = [], sounds = [], chords = [], chords_from_notes = false, notes = [], controllers = [] }) => {
     const resolveSongPath = (s) => resolveSong(s).path;
     const chordEdits = chords.length ? { chords } : chords_from_notes ? { from_notes: true } : null;
-    const edit = routes.length || sends.length || sounds.length || chordEdits
+    // Note and controller edits are checked against the saved file before anything is closed.
+    if (notes.length || controllers.length) partEdits(readFileSync(await openSongPath()), { notes, controllers });
+    const edit = routes.length || sends.length || sounds.length || chordEdits || notes.length || controllers.length
       ? (buf) => {
           const out = {};
           if (sounds.length) ({ buffer: buf, loaded: out.loaded } = loadSounds(buf, sounds, { resolveSongPath }));
@@ -883,6 +946,11 @@ server.tool(
             const { buffer, ...report } = chordEdit(buf, chordEdits);
             buf = buffer;
             out.chordTrack = report;
+          }
+          if (notes.length || controllers.length) {
+            const { buffer, ...report } = partEdits(buf, { notes, controllers });
+            buf = buffer;
+            Object.assign(out, report);
           }
           return { buffer: buf, ...out };
         }
