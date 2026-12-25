@@ -188,6 +188,8 @@ test('doctor finds Studio One and Studio Pro in a Windows tasklist', () => {
   assert.ok(WINDOWS_STUDIO_PROCESS.test(list('Studio Pro.exe')));
   assert.ok(WINDOWS_STUDIO_PROCESS.test(list('Studio.exe')));
   assert.ok(!WINDOWS_STUDIO_PROCESS.test(list('explorer.exe')));
+  assert.ok(!WINDOWS_STUDIO_PROCESS.test(list('studio.exe')), 'Android Studio\'s launcher');
+  assert.ok(!WINDOWS_STUDIO_PROCESS.test(list('studio64.exe')));
 });
 
 test('env folder lists split on the platform separator, keeping Windows drive letters (#2)', () => {

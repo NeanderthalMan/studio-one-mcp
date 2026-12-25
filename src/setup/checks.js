@@ -36,12 +36,15 @@ export function pickMidiPort(names, preferred = process.env.STUDIO_ONE_MCP_MIDI_
 
 // The app's executable inside its bundle: "studioapp" for Studio One 5–7, "Studio"
 // for Fender Studio Pro 8 (/Applications/Studio Pro 8.app/Contents/MacOS/Studio),
-// "Studio Pro" seen in some builds. pgrep -f matches it against the full command
-// line (an extended regex), anchored on the bundle path so Android Studio's
-// lowercase "studio" and the like don't count.
+// and "Studio Pro" from the b4blue/fender-studio-mcp fork, whose check matched a
+// running Studio Pro 8 (#17; which process carries that name is unconfirmed).
+// pgrep -f matches it against the full command line (an extended regex), anchored
+// on the bundle path so Android Studio's lowercase "studio" and the like don't count.
 export const MAC_STUDIO_PROCESS = '\\.app/Contents/MacOS/(studioapp|Studio( Pro)?)( |$)';
-// tasklist image names: "Studio One.exe", "Studio Pro.exe" or plain "Studio.exe".
-export const WINDOWS_STUDIO_PROCESS = /^Studio( One| Pro)?\.exe\b|Studio One|Studio Pro/im;
+// tasklist image names: "Studio One.exe", "Studio Pro.exe" or plain "Studio.exe"
+// (a guess for Studio Pro 8; not yet seen on Windows). Case-sensitive, because
+// Android Studio's launcher is a lowercase "studio.exe".
+export const WINDOWS_STUDIO_PROCESS = /^Studio( One| Pro)?\.exe\b|Studio One|Studio Pro/m;
 
 export function studioOneRunning() {
   try {
