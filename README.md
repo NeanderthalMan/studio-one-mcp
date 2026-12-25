@@ -233,7 +233,7 @@ What these found out about Studio One 5.5.2, in short:
 
 - The Marker Track and Arranger Track are the first two tracks the song's own track iterator gives, and their events are the markers and sections, with names. Event times are numbers in each event's own time format (seconds, samples or quarter-note beats), converted through a `MediaTime`.
 - A track leaves a folder for the top level right *after* that folder, and a top-level track does not move at all, so reordering goes through a temporary folder made at the target place.
-- `DeviceEditFunctions.insertDevice` (what Studio One's own Insert FX task uses) puts plug-ins on the undo stack; the insert folder's own `insertDeviceClass` does not. Into a channel's Sends it makes an FX channel with a send. A send to an existing bus has no scripted route.
+- `DeviceEditFunctions.insertDevice` (what Studio One's own Insert FX task uses) puts plug-ins on the undo stack; the insert folder's own `insertDeviceClass` does not. Into a channel's Sends it makes an FX channel with a send. A send to an existing bus has no scripted route, so `live_add_send` with `to` adds it in the song file: it saves, closes, edits and reopens the song.
 - Commands that open a dialog take its values as arguments (`findCommand(...).arguments` lists them, e.g. `Bar, Numerator, Denominator` for Insert Time Signature). Given as **numbers** they run without the dialog; given as strings the dialog opens and blocks the bridge until someone closes it.
 - Edit/Paste goes to the editor's focus track, not the selected one; the task focuses the target first.
 - There is no scripted way to add automation envelope points, so `live_write_automation` records them the way a person would, in Write mode. Points that already exist are moved, deleted or thinned in the song file instead (`live_edit_envelope`).
@@ -458,8 +458,8 @@ The Professional-only items were never probed on a Professional install, so whet
 | Channel presets | Studio One's channel-preset commands open dialogs. The Fat Channel is reachable through the plug-in tools. | so-d4c.8 |
 | Sidechain source | Enabling a plug-in's sidechain works, but no script-visible port can be connected to it. The `.song` format needs a saved sample song. | so-d4c.3 |
 | Cue mixes and the listen bus, live | No parameter or command enables a cue mix or sets a cue level. The `.song` slot format needs a saved sample song. | so-d4c.7 |
-| A live send to an existing bus, without reopening | MixerEditFunctions has no addSend or send target, and the send slot has no destination parameter. `live_reload_song` with `sends` is the route. | so-1rqwl |
-| Track timebase and play mode, live | Both can be read but not set: assigning `timeFormat` is ignored, and no set call exists. The `.song` route needs a saved sample song. Delay and layers work live. | so-1jo.2 |
+| A live send to an existing bus, without reopening | MixerEditFunctions has no addSend or send target, and the send slot has no destination parameter. `live_add_send` with `to` is the route: it saves, closes, edits and reopens the song, as `live_reload_song` with `sends` does. | so-1rqwl |
+| Track timebase and play mode, live | Both can be read but not set: assigning `timeFormat` is ignored, and no set call exists. The `.song` route needs a saved sample song. Delay and layers work live. | so-1hh.1 |
 | Creating an edit group | Group Selected Tracks opens a name dialog. Suspending works live. The `.song` format needs a saved sample song. | so-1jo.5 |
 | Removing a Note FX, checked | No edit function removes one, and undo removes a fresh insert. `live_remove_note_fx` uses the slot's `Device/Remove` command, which removed an audio insert in the mixer survey (so-9jm.1), but it has not yet been run on a Note FX, and whether undo restores it is unknown. | so-i6d |
 
