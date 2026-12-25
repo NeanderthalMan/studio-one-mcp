@@ -119,7 +119,7 @@ export function resolveAudioFile(file) {
 // ---- the song ---------------------------------------------------------------------
 
 // Every <MediaTrack> in song.xml with where it is in the text.
-function mediaTracks(xml) {
+export function mediaTracks(xml) {
   const out = [];
   const re = /<MediaTrack\b[^>]*?(\/?)>/g;
   for (let m; (m = re.exec(xml)); ) {
@@ -130,7 +130,7 @@ function mediaTracks(xml) {
   return out;
 }
 
-function pickTrack(tracks, name) {
+export function pickTrack(tracks, name) {
   let hits = tracks.filter((t) => t.name === name);
   if (!hits.length) hits = tracks.filter((t) => t.name.toLowerCase() === String(name).toLowerCase());
   if (hits.length > 1) throw new Error(`track name is ambiguous: ${name}`);
@@ -152,7 +152,7 @@ function listEnd(xml, from) {
 }
 
 // Insert `event` into the track's events (its active take's when it has takes).
-function insertEvent(xml, track, event) {
+export function insertEvent(xml, track, event) {
   if (track.selfClosing) {
     const open = track.open.replace(/\s*\/>$/, '>');
     return xml.slice(0, track.start) + `${open}<List x:id="Events">${event}</List></MediaTrack>` + xml.slice(track.end);

@@ -189,7 +189,7 @@ export function readMediaPool(poolRoot) {
 
 // ---- tracks -----------------------------------------------------------------
 
-const EVENT_TAGS = /Event$|^MusicPart$|^AudioPart$|^Part$/;
+const EVENT_TAGS = /Event$|^MusicPart$|^MusicPatternPart$|^AudioPart$|^Part$/;
 
 function readEvent(ev, t, media) {
   const start = num(ev.attrs.start);

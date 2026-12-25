@@ -95,6 +95,14 @@ export class Archive {
     if (!e) throw new Error(`${name} is not in the song`);
     e.data = typeof data === 'string' ? strToU8(data) : data;
   }
+  // A new entry at the end (deflated); refuses a name already there.
+  add(name, data) {
+    if (this.has(name)) throw new Error(`${name} is already in the song`);
+    this.entries.push({ name, data: typeof data === 'string' ? strToU8(data) : data, method: 8 });
+  }
+  names() {
+    return this.entries.map((e) => e.name);
+  }
   toBuffer() {
     return writeArchive(this.entries);
   }
