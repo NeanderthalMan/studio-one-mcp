@@ -16,6 +16,7 @@ let client;
 let songs;
 let mcpHome;
 let templates;
+let pitchDir;
 
 const touch = (path, isoDate) => utimesSync(path, new Date(isoDate), new Date(isoDate));
 
@@ -38,12 +39,16 @@ before(async () => {
   writeSong(join(templates, 'Songs', 'Band Tracking.data'), { title: 'Band Tracking' });
   writeFileSync(join(templates, 'Songs', 'Band Tracking.songtemplate'), '<SongTemplate title="Band Tracking" dataFile="Band Tracking.data"/>');
 
+  // A user pitch-name set (a .pitchlist as Studio One saves one from the editor).
+  pitchDir = mkdtempSync(join(tmpdir(), 's1pitch-'));
+  writeFileSync(join(pitchDir, 'My Kit.pitchlist'), '<?xml version="1.0" encoding="UTF-8"?>\n<Music.PitchNameList>\n\t<Music.PitchName pitch="36" name="Kick"/>\n\t<Music.PitchName pitch="38" name="Snare"/>\n</Music.PitchNameList>\n');
+
   client = new Client({ name: 'test', version: '0' });
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
       args: [serverPath],
-      env: { ...process.env, STUDIO_ONE_SONGS: songs, STUDIO_ONE_MCP_HOME: mcpHome, STUDIO_ONE_TEMPLATES: templates },
+      env: { ...process.env, STUDIO_ONE_SONGS: songs, STUDIO_ONE_MCP_HOME: mcpHome, STUDIO_ONE_TEMPLATES: templates, STUDIO_ONE_PITCH_NAMES: pitchDir },
     }),
   );
 });
@@ -61,12 +66,13 @@ test('exposes the song and live tools', async () => {
   assert.deepEqual(names, [
     'instrument_presets',
     'live_add_bus', 'live_add_instrument_track', 'live_add_marker', 'live_add_notes', 'live_add_plugin', 'live_add_send', 'live_add_track', 'live_arranger', 'live_bounce', 'live_bypass_insert', 'live_changes', 'live_channels', 'live_close_song', 'live_command', 'live_create_part', 'live_delete_marker',
-    'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_eval', 'live_events', 'live_fades', 'live_import_audio', 'live_import_midi', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
+    'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_edit_pitch_names', 'live_eval', 'live_events', 'live_fades', 'live_import_audio', 'live_import_midi', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_pitch_names', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
     'live_redo', 'live_reload_song', 'live_remove_note_fx', 'live_rename_marker', 'live_run_macro', 'live_save', 'live_select_events', 'live_select_track', 'live_sends', 'live_set_automation',
     'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_switch_song', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
     'live_tracks', 'live_transport', 'live_undo', 'live_write_automation',
-    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_export_midi', 'song_history','song_import_audio', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_note_edit', 'song_part_notes', 'song_pattern_edit', 'song_patterns', 'song_plugin_state', 'song_plugin_state_edit', 'song_plugin_transplant', 'song_read', 'song_templates',
-  ]);
+    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_export_midi', 'song_history','song_import_audio', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_note_edit', 'song_part_notes', 'song_pattern_edit', 'song_patterns', 'song_pitch_name_edit', 'song_pitch_names', 'song_plugin_state', 'song_plugin_state_edit', 'song_plugin_transplant', 'song_read', 'song_templates',
+    'pitch_name_sets',
+  ].sort());
 });
 
 test('live_io on a saved song with no audio device says so', async () => {
@@ -136,6 +142,40 @@ test('song_note_edit adds a note and song_part_notes reads it back (so-5nm.3)', 
   assert.deepEqual(data.parts[0].notes.map((n) => [n.id, n.pitch, n.velocity]), [[1, 60, 102], [4, 62, 80]]);
   const bad = await call('song_note_edit', { song: path, track: 'Keys', delete: [99] });
   assert.equal(bad.isError, true);
+});
+
+test('pitch names: list sets, apply one, then add notes and pattern steps by name (so-97c.6)', async () => {
+  const sets = await call('pitch_name_sets');
+  assert.deepEqual(sets.data.sets.map((x) => [x.name, x.count]), [['My Kit', 2], ['GM Drums', 47]]);
+  assert.deepEqual((await call('pitch_name_sets', { set: 'my kit' })).data.names.map((n) => [n.pitch, n.name, n.note]), [[36, 'Kick', 'C1'], [38, 'Snare', 'D1']]);
+
+  const path = join(mkdtempSync(join(tmpdir(), 's1pn-')), 'ccprobe.song');
+  copyFileSync(fileURLToPath(new URL('./fixtures/ccprobe.song', import.meta.url)), path);
+  assert.deepEqual((await call('song_pitch_names', { song: path })).data.tracks, [{ track: 'ccprobe CH1', drumMode: false, names: [] }]);
+  const noNames = await call('song_note_edit', { song: path, track: 'ccprobe CH1', add: [{ at: '1.1', pitch: 'Kick', length: 0.25 }] });
+  assert.equal(noNames.isError, true);
+  assert.match(noNames.text, /no pitch names/);
+
+  const edit = await call('song_pitch_name_edit', { song: path, track: 'ccprobe CH1', set: 'GM Drums', drum_mode: true, names: [{ pitch: 'C1', name: 'Kick' }] });
+  assert.equal(edit.isError, false, edit.text);
+  assert.match(edit.data.backup, /before-pitchnames\.song\.bak$/);
+  const { data } = await call('song_pitch_names', { song: path, track: 'ccprobe CH1' });
+  assert.equal(data.tracks[0].drumMode, true);
+  assert.equal(data.tracks[0].names.length, 47);
+  assert.deepEqual(data.tracks[0].names.find((n) => n.pitch === 36), { pitch: 36, name: 'Kick', note: 'C1' });
+
+  const notes = await call('song_note_edit', { song: path, track: 'ccprobe CH1', add: [{ at: '1.1', pitch: 'Kick', length: 0.25 }, { at: '1.2', pitch: 'snare', length: 0.25 }, { at: '1.3', pitch: 'F#1', length: 0.25 }] });
+  assert.equal(notes.isError, false, notes.text);
+  const read = (await call('song_part_notes', { song: path, track: 'ccprobe CH1' })).data;
+  for (const p of [36, 38, 42]) assert.ok(read.parts[0].notes.some((n) => n.pitch === p), `note ${p} written`);
+
+  const pat = await call('song_pattern_edit', { song: path, edits: [{ track: 'ccprobe CH1', create: { at: '2.1' }, variations: [{ notes: [{ step: 1, pitch: 'Kick' }, { step: 5, pitch: 'Closed HiHat' }] }] }] });
+  assert.equal(pat.isError, false, pat.text);
+  assert.deepEqual(pat.data.patterns[0].readBack[0].variations[0].notes.map((n) => [n.step, n.pitch]), [[1, 36], [5, 42]]);
+
+  const bad = await call('song_pitch_name_edit', { song: path, track: 'ccprobe CH1', set: 'No Such Set' });
+  assert.equal(bad.isError, true);
+  assert.match(bad.text, /no pitch-name set "No Such Set"; there are "My Kit", "GM Drums"/);
 });
 
 test('song_read: partial title picks the newest and names the others', async () => {

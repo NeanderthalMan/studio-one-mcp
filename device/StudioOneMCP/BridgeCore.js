@@ -195,6 +195,7 @@ class Bridge {
             case "trackInput": return this.trackInput(args);
             case "inputMeters": return this.inputMeters();
             case "trackDelay": return this.trackDelay(args);
+            case "pitchNames": return this.pitchNames(args);
             case "instrumentParams": return this.fromComponent(c => c.instrumentParams(args));
             case "setInstrumentParam": return this.fromComponent(c => c.setInstrumentParam(args));
             case "eval": return this.evaluate(args);
@@ -636,6 +637,26 @@ class Bridge {
         if (!fns) return fail("this Studio One cannot set a track's delay from a script");
         fns.setTrackDelay(t, args.ms);
         return { track: String(args.track), before: before, after: t.delay };
+    }
+
+    // { track }: the pitch names the track shows (its drum map), [{ pitch, name }]
+    // for each named pitch. MusicPartFunctions.createPitchNameList(track) is what
+    // Studio One's own ExplodePitches.js reads; "" means the pitch has no name
+    // (so-97c.1). Read-only: nothing a script can call puts names on a track.
+    pitchNames(args) {
+        const t = this.oneTrack(args.track);
+        if (isFail(t)) return t;
+        const root = has(t, "getRoot", "function") ? t.getRoot() : null;
+        const fns = root && has(root, "createFunctions", "function") ? root.createFunctions("MusicPartFunctions") : null;
+        if (!fns || !has(fns, "createPitchNameList", "function")) return fail("this Studio One cannot read pitch names from a script");
+        const list = fns.createPitchNameList(t);
+        if (!list || !has(list, "getPitchName", "function")) return fail(args.track + " has no pitch names (not an instrument track?)");
+        const names = [];
+        for (let p = 0; p < 128; p++) {
+            const n = list.getPitchName(p);
+            if (n !== undefined && n !== null && String(n) !== "") names.push({ pitch: p, name: String(n) });
+        }
+        return { track: String(args.track), names: names };
     }
 
     oneTrack(name) {

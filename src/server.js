@@ -23,6 +23,7 @@ import { songChords, chordEdit, fileChordEdit, QUALITIES } from './chordfile.js'
 import { songControllers, controllerEdit, fileControllerEdit } from './controllers.js';
 import { songPartNotes, fileNoteEdit, partEdits } from './notefile.js';
 import { songPatterns, filePatternEdit, patternEdits } from './patternfile.js';
+import { listPitchSets, findPitchSet, songPitchNames, pitchNameEdits, filePitchNameEdit, resolveNoteEdit, resolvePatternEdit, resolvePitch, trackPitchNames } from './pitchnames.js';
 import { songPluginState, filePluginStateEdit, filePluginTransplant, pluginStateEdit, pluginTransplant } from './pluginstate.js';
 import { songEnvelopes, envelopeEdit, fileEnvelopeEdit } from './envelopes.js';
 import { songIo, ioEdit, fileIoEdit } from './audioio.js';
@@ -743,6 +744,11 @@ server.tool(
 // Performances/*.musicx (format in notefile.js). live_add_notes / live_edit_notes
 // work on the open song through the bridge; this works with no Studio One running.
 
+// A pitch: a MIDI number, a note name ("C1") or one of the track's pitch names ("Kick").
+const PITCH = z
+  .union([z.number().int().min(0).max(127), z.string()])
+  .describe('MIDI note number (60 is C3 in Studio One), a note name like "C1" or "F#1", or one of the track\'s pitch names ("Kick", "Snare", "Closed HiHat"; song_pitch_names lists them)');
+
 const NOTE_EDIT = {
   track: z.string().describe('Instrument track name (or a unique part of one)'),
   part: z.number().int().min(1).optional().describe('The part, counted from 1 in time order. Needed for delete and update when the track has more than one part; an add without it goes to the part that covers its position'),
@@ -750,7 +756,7 @@ const NOTE_EDIT = {
     .array(
       z.object({
         at: TIME.describe('Song position: seconds, or "bar.beat" / "bar.beat.sixteenth"'),
-        pitch: z.number().int().min(0).max(127).describe('MIDI note number (60 is C3 in Studio One)'),
+        pitch: PITCH,
         length: z.number().positive().describe('Length in beats (quarter notes)'),
         velocity: z.number().min(1).max(127).optional().describe('1-127 (default 100)'),
       }),
@@ -763,7 +769,7 @@ const NOTE_EDIT = {
       z.object({
         id: z.number().int().describe('The note, by its id from song_part_notes'),
         at: TIME.optional().describe('New song position'),
-        pitch: z.number().int().min(0).max(127).optional(),
+        pitch: PITCH.optional(),
         length: z.number().positive().optional().describe('New length in beats'),
         velocity: z.number().min(1).max(127).optional(),
       }),
@@ -789,7 +795,10 @@ server.tool(
   'song_note_edit',
   NOTE_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_reload_song with notes, or live_edit_notes; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-notes.song.bak".',
   { song: z.string().describe('Song title or .song path'), ...NOTE_EDIT },
-  guard(({ song, ...edits }) => fileNoteEdit(resolveSong(song).path, edits)),
+  guard(({ song, ...edits }) => {
+    const path = resolveSong(song).path;
+    return fileNoteEdit(path, resolveNoteEdit(readFileSync(path), edits));
+  }),
 );
 
 // ---- Patterns (so-97c.4) ------------------------------------------------------------
@@ -802,7 +811,7 @@ const PATTERN_NOTES = z
   .array(
     z.object({
       step: z.number().int().min(1).describe('Step number, from 1'),
-      pitch: z.number().int().min(0).max(127).describe('MIDI note number (the drum lane: 36 kick, 38 snare, 42 closed hat in GM)'),
+      pitch: PITCH.describe('The drum lane: a MIDI note number (36 kick, 38 snare, 42 closed hat in GM), a note name like "C1", or one of the track\'s pitch names ("Kick", "Snare")'),
       velocity: z.number().min(1).max(127).optional().describe('1-127, default 100'),
       muted: z.boolean().optional().describe('The step is there but switched off'),
     }),
@@ -854,7 +863,95 @@ server.tool(
   'song_pattern_edit',
   PATTERN_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_reload_song with patterns; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-patterns.song.bak".',
   { song: z.string().describe('Song title or .song path'), edits: z.array(z.object(PATTERN_EDIT)).min(1).describe('Pattern edits, applied in order') },
-  guard(({ song, edits }) => filePatternEdit(resolveSong(song).path, edits)),
+  guard(({ song, edits }) => {
+    const path = resolveSong(song).path;
+    const buf = readFileSync(path);
+    return filePatternEdit(path, edits.map((e) => resolvePatternEdit(buf, e)));
+  }),
+);
+
+// ---- Pitch names / drum maps (so-97c.6) ---------------------------------------------
+// A track's pitch names can be read live (the bridge's pitchNames op), but no
+// script call puts names on a track (so-97c.1), so they are written into the
+// saved song: the track's <Music.PitchNameList x:id="pitchNameFallbacks"> in
+// Song/song.xml (format in pitchnames.js). Note and pattern tools take a pitch
+// name wherever they take a pitch.
+
+const PITCH_NAME_EDIT = {
+  track: z.string().describe('Instrument track name'),
+  set: z.string().optional().describe('Replace the track\'s names with this pitch-name set: a name from pitch_name_sets (e.g. "GM Drums") or a .pitchlist file path'),
+  clear: z.boolean().optional().describe('Remove the track\'s names first'),
+  names: z
+    .array(
+      z.object({
+        pitch: z.union([z.number().int().min(0).max(127), z.string()]).describe('MIDI note number, note name like "C1", or a name the track already has'),
+        name: z.string().describe('The name to show for that pitch; "" removes its name'),
+        color: z.string().optional().describe('Hex color like "#E04040"'),
+      }),
+    )
+    .optional()
+    .describe('Names to set, on top of the set (or of the names the track has)'),
+  drum_mode: z.boolean().optional().describe("Open the track's editor in Drum View (true), which lists the named pitches as drum lanes, or the piano roll (false)"),
+};
+const PITCH_NAME_HELP =
+  "Applies pitch names (Studio One's drum map: what Drum View and the editor's keyboard show for each note) to an instrument track: a whole set such as GM Drums (pitch_name_sets lists them), names one by one, or Drum View on/off. Studio One's scripts can read a track's names but not set them, so this writes them into the saved song; the result is read back before it is saved. An instrument that publishes its own names (Impact XT) may show those instead. Once a track has names, note and pattern tools take them as pitches (\"Kick\", \"Snare\"). ";
+
+server.tool(
+  'pitch_name_sets',
+  "Studio One's pitch-name sets (drum maps): the .pitchlist presets found in Studio One's preset folders (the factory GM Drums and any the user saved from the editor), plus a built-in GM Drums when no file of that name is there. With set: that set's names, pitch by pitch. Apply one with song_pitch_name_edit or live_edit_pitch_names.",
+  { set: z.string().optional().describe('A set name (or a .pitchlist path) to list the names of') },
+  guard(({ set }) => {
+    if (set) {
+      const s = findPitchSet(set);
+      return { name: s.name, file: s.file, names: s.names.map((n) => ({ ...n, note: noteName(n.pitch) })) };
+    }
+    return { sets: listPitchSets().map((s) => ({ name: s.name, file: s.file, count: s.names.length })) };
+  }),
+);
+
+server.tool(
+  'song_pitch_names',
+  "The pitch names (drum map) of the instrument tracks in a saved song: per track, whether its editor opens in Drum View and each named pitch with its note (C1 = 36) and name. Without `song`, the last save of the song open in Studio One; live_pitch_names reads the open song's names as Studio One shows them now.",
+  {
+    song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'),
+    track: z.string().optional().describe('Only this instrument track'),
+  },
+  guard(async ({ song, track }) => songPitchNames(song ? resolveSong(song).path : await openSongPath(), { track })),
+);
+
+server.tool(
+  'live_pitch_names',
+  "The pitch names an instrument track in the running Studio One shows now (its drum map, including names its instrument publishes), each with its pitch and note (C1 = 36). Through the bridge; read-only.",
+  { track: z.string().describe('Instrument track name') },
+  guard(async ({ track }) => {
+    let r;
+    try {
+      r = await call('pitchNames', { track });
+    } catch (e) {
+      if (/unknown op:? pitchNames/.test(String(e.message))) throw new Error('the Studio One MCP device running in Studio One predates pitch names: run npm run install-device, then restart Studio One (song_pitch_names reads the last save meanwhile)');
+      throw e;
+    }
+    return { track: r.track, names: r.names.map((n) => ({ ...n, note: noteName(n.pitch) })) };
+  }),
+);
+
+server.tool(
+  'song_pitch_name_edit',
+  PITCH_NAME_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_edit_pitch_names; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-pitchnames.song.bak".',
+  { song: z.string().describe('Song title or .song path'), ...PITCH_NAME_EDIT },
+  guard(({ song, ...edit }) => filePitchNameEdit(resolveSong(song).path, [edit])),
+);
+
+server.tool(
+  'live_edit_pitch_names',
+  PITCH_NAME_HELP + 'For the song open in Studio One: checks the edit against the saved file, then stops the transport, saves, closes the song, writes the names and reopens it, as live_reload_song does (about 10-30 s; undo history is lost; the old file is kept as "<song> before-pitchnames.song.bak"). With `song` naming a song that is not open, it edits that file on disk like song_pitch_name_edit.',
+  { song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'), ...PITCH_NAME_EDIT },
+  guard(async ({ song, ...edit }) => {
+    const target = await ioTarget(song);
+    if (!target.open) return filePitchNameEdit(target.path, [edit]);
+    pitchNameEdits(readFileSync(target.path), [edit]); // refuse a bad request before anything is saved or closed
+    return liveEditSong(call, (buf) => pitchNameEdits(buf, [edit]), { backupAs: 'pitchnames' });
+  }),
 );
 
 // ---- A plug-in's saved state (so-5nm.2, ported from studio-one-file) --------------
@@ -1049,7 +1146,7 @@ server.tool(
 server.tool(
   'live_reload_song',
   "The safe way to close and reopen the song open in Studio One, optionally changing it in between: stops the transport, saves (when there is anything to save), closes the song through the bridge (deferred: File/Close run from a script crashed Studio One), applies routes, sends and sounds to the saved file, opens it again and waits for it (about 10-30 s). " +
-    MIX_HELP + 'sounds as in live_load_sounds. chords / chords_from_notes write the chord track as song_chord_edit does. notes add, delete and change notes as song_note_edit does (ids from song_part_notes after a save); controllers write or remove controller points as song_controller_edit does. patterns create and edit pattern parts as song_pattern_edit does. plugin_state sets text-state plug-in parameters as song_plugin_state_edit does; transplant carries whole plug-in states as song_plugin_transplant does. Everything is checked against the saved file before the song is closed; the old file is kept as "<song> before-edit.song.bak". Undo history is lost. With nothing to change it just reloads the song from disk.',
+    MIX_HELP + 'sounds as in live_load_sounds. chords / chords_from_notes write the chord track as song_chord_edit does. notes add, delete and change notes as song_note_edit does (ids from song_part_notes after a save); controllers write or remove controller points as song_controller_edit does. patterns create and edit pattern parts as song_pattern_edit does. pitch_names apply pitch names (drum maps) as song_pitch_name_edit does, before notes and patterns, so those can use the new names. plugin_state sets text-state plug-in parameters as song_plugin_state_edit does; transplant carries whole plug-in states as song_plugin_transplant does. Everything is checked against the saved file before the song is closed; the old file is kept as "<song> before-edit.song.bak". Undo history is lost. With nothing to change it just reloads the song from disk.',
   {
     routes: ROUTES.optional(),
     sends: SENDS.optional(),
@@ -1059,10 +1156,17 @@ server.tool(
     notes: z.array(z.object(NOTE_EDIT)).optional().describe('Note edits, one entry per track (or part), as song_note_edit takes them'),
     controllers: z.array(z.object(CONTROLLER_EDIT)).optional().describe('Controller edits, one entry per track (or part), as song_controller_edit takes them'),
     patterns: z.array(z.object(PATTERN_EDIT)).optional().describe('Pattern edits, applied in order, as song_pattern_edit takes them'),
+    pitch_names: z.array(z.object(PITCH_NAME_EDIT)).optional().describe('Pitch-name edits, applied in order, as song_pitch_name_edit takes them'),
     plugin_state: z.array(z.object({ ...PLUGIN_AT, set: PLUGIN_SET })).optional().describe('Plug-in parameter edits, one entry per plug-in, as song_plugin_state_edit takes them'),
     transplant: z.array(z.object({ ...PLUGIN_AT, from: PLUGIN_FROM, force: z.boolean().optional() })).optional().describe('Whole plug-in states to carry in, as song_plugin_transplant takes them'),
   },
-  guard(async ({ routes = [], sends = [], sounds = [], chords = [], chords_from_notes = false, notes = [], controllers = [], patterns = [], plugin_state = [], transplant = [] }) => {
+  guard(async ({ routes = [], sends = [], sounds = [], chords = [], chords_from_notes = false, notes = [], controllers = [], patterns = [], pitch_names = [], plugin_state = [], transplant = [] }) => {
+    // Pitch names go first; note and pattern pitches given by name are looked up in the result.
+    const named = (buf) => {
+      const out = {};
+      if (pitch_names.length) ({ buffer: buf, pitchNames: out.pitchNames } = pitchNameEdits(buf, pitch_names));
+      return { buffer: buf, out, notes: notes.map((e) => resolveNoteEdit(buf, e)), patterns: patterns.map((e) => resolvePatternEdit(buf, e)) };
+    };
     const resolveSongPath = (s) => resolveSong(s).path;
     const chordEdits = chords.length ? { chords } : chords_from_notes ? { from_notes: true } : null;
     const transplants = transplant.map(transplantRequest);
@@ -1081,13 +1185,14 @@ server.tool(
       return { buffer: buf, ...out };
     };
     // Note, controller and plug-in edits are checked against the saved file before anything is closed.
-    if (notes.length || controllers.length || patterns.length || plugin_state.length || transplants.length) {
+    if (notes.length || controllers.length || patterns.length || pitch_names.length || plugin_state.length || transplants.length) {
       const saved = readFileSync(await openSongPath());
-      partEdits(saved, { notes, controllers });
-      if (patterns.length) patternEdits(saved, patterns);
+      const n = named(saved);
+      partEdits(n.buffer, { notes: n.notes, controllers });
+      if (patterns.length) patternEdits(n.buffer, n.patterns);
       pluginEdits(saved);
     }
-    const edit = routes.length || sends.length || sounds.length || chordEdits || notes.length || controllers.length || patterns.length || plugin_state.length || transplants.length
+    const edit = routes.length || sends.length || sounds.length || chordEdits || notes.length || controllers.length || patterns.length || pitch_names.length || plugin_state.length || transplants.length
       ? (buf) => {
           const out = {};
           if (sounds.length) ({ buffer: buf, loaded: out.loaded } = loadSounds(buf, sounds, { resolveSongPath }));
@@ -1097,12 +1202,15 @@ server.tool(
             buf = buffer;
             out.chordTrack = report;
           }
+          const n = named(buf);
+          buf = n.buffer;
+          Object.assign(out, n.out);
           if (notes.length || controllers.length) {
-            const { buffer, ...report } = partEdits(buf, { notes, controllers });
+            const { buffer, ...report } = partEdits(buf, { notes: n.notes, controllers });
             buf = buffer;
             Object.assign(out, report);
           }
-          if (patterns.length) ({ buffer: buf, patterns: out.patterns } = patternEdits(buf, patterns));
+          if (patterns.length) ({ buffer: buf, patterns: out.patterns } = patternEdits(buf, n.patterns));
           if (plugin_state.length || transplants.length) {
             const { buffer, ...report } = pluginEdits(buf);
             buf = buffer;
@@ -1231,21 +1339,34 @@ server.tool(
 );
 
 const PART_NOTES = z
-  .array(z.object({ pitch: z.number().int().min(0).max(127), beat: z.number().min(0), length: z.number().positive(), velocity: z.number().int().min(1).max(127).optional() }))
-  .describe('Notes: pitch (middle C = 60), beat and length in quarter-note beats from the start of the part, velocity 1-127 (default 100)');
+  .array(z.object({ pitch: PITCH, beat: z.number().min(0), length: z.number().positive(), velocity: z.number().int().min(1).max(127).optional() }))
+  .describe('Notes: pitch (middle C = 60, or a note name, or one of the track\'s pitch names like "Kick"), beat and length in quarter-note beats from the start of the part, velocity 1-127 (default 100)');
+
+// Pitches given by name, looked up in the names the track shows now (the
+// bridge), else in its names in the last save (a bridge older than pitchNames).
+async function livePitches(track, notes) {
+  if (!notes || notes.every((n) => typeof n.pitch === 'number')) return notes;
+  let names;
+  try {
+    names = (await call('pitchNames', { track })).names;
+  } catch {
+    names = trackPitchNames(readFileSync(await openSongPath()), track);
+  }
+  return notes.map((n, i) => (typeof n.pitch === 'number' ? n : { ...n, pitch: resolvePitch(n.pitch, names, `${track} note ${i + 1}`) }));
+}
 
 server.tool(
   'live_create_part',
   'Make an instrument part (MIDI clip) on an instrument track in the running Studio One, from start to end, and optionally fill it with notes. Works on an empty track, which live_edit_notes cannot (its edit task needs a part with notes). Note beats count from the start of the part. One live_undo removes the part and its notes.',
   { track: z.string(), start: TIME, end: TIME, notes: PART_NOTES.optional() },
-  guard((a) => createPart(call, a)),
+  guard(async (a) => createPart(call, { ...a, notes: await livePitches(a.track, a.notes) })),
 );
 
 server.tool(
   'live_add_notes',
   "Add notes to one part of an instrument track in the running Studio One, chosen by number (in time order, from live_events) or name; the part may be empty. Note beats count from the start of that part (live_notes reports song beats). Use this rather than live_edit_notes add when a track has more than one part: that adds into the first part.",
   { track: z.string(), part: z.union([z.number().int(), z.string()]), notes: PART_NOTES },
-  guard((a) => addNotes(call, a)),
+  guard(async (a) => addNotes(call, { ...a, notes: await livePitches(a.track, a.notes) })),
 );
 
 server.tool(
