@@ -15,7 +15,7 @@ import { join, basename, dirname, extname, isAbsolute, resolve } from 'node:path
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { readArchive, writeArchive } from './instruments.js';
-import { songRoots, studioOneApps } from './paths.js';
+import { songRoots, studioOneApps, envPaths } from './paths.js';
 import { resolveSong } from './library.js';
 import { reopenSong, closeSong, waitForSong } from './reload.js';
 import { bridgeStatus } from './bridge.js';
@@ -44,7 +44,7 @@ async function activeSong(call) {
 // ---- templates --------------------------------------------------------------------
 
 export function templateRoots() {
-  if (process.env.STUDIO_ONE_TEMPLATES) return process.env.STUDIO_ONE_TEMPLATES.split(':').filter(Boolean);
+  if (process.env.STUDIO_ONE_TEMPLATES) return envPaths('STUDIO_ONE_TEMPLATES');
   const home = homedir();
   const user = [join(home, 'Documents/Studio One/templates'), join(home, 'Documents/Studio Pro/templates')];
   return [...user, ...studioOneApps().map((a) => join(a, 'templates'))].filter(existsSync);

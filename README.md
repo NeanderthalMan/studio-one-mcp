@@ -145,9 +145,9 @@ To update: `npx -y studio-one-mcp@latest setup`. It reinstalls the device and th
 
 | Env var | Default |
 |---|---|
-| `STUDIO_ONE_SONGS` | `~/Documents/Studio One/Songs` (colon-separated list) |
+| `STUDIO_ONE_SONGS` | `~/Documents/Studio One/Songs` (list separated by `:` on macOS, `;` on Windows) |
 | `STUDIO_ONE_PROFILE` | newest `…/PreSonus/Studio One *` user folder |
-| `STUDIO_ONE_TEMPLATES` | `~/Documents/Studio One/templates`, then each install's `templates` folder (colon-separated list) |
+| `STUDIO_ONE_TEMPLATES` | `~/Documents/Studio One/templates`, then each install's `templates` folder (list separated by `:` on macOS, `;` on Windows) |
 | `STUDIO_ONE_MCP_MIDI_PORT` | first MIDI output whose name contains `IAC` |
 | `STUDIO_ONE_MCP_HOME` | `~/Library/Application Support/studio-one-mcp` (the mailbox lives here) |
 
