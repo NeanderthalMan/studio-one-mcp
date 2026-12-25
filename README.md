@@ -29,7 +29,9 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `song_chords` | A saved song's chord track and key signatures; with `analyze`, the key and chords estimated from its notes: see [The chord track](#the-chord-track). |
 | `song_chord_edit` | Write the chord track of a closed song: chords by name and bar, the estimate from the notes, or clear it. |
 | `song_controllers` | MIDI controller (CC) and pitch bend points in an instrument track's parts, one lane per controller, at song positions. |
-| `song_controller_edit` | Write CC and pitch bend into a closed song's parts: swells, delayed vibrato on held notes, scoops into notes, falls off them, or points. See [Controllers and pitch bend](#controllers-and-pitch-bend). |
+| `song_controller_edit` | Write CC and pitch bend into a closed song's parts: swells, delayed vibrato on held notes, scoops into notes, falls off them, or points; or delete the points of a stretch. See [Controllers and pitch bend](#controllers-and-pitch-bend). |
+| `song_part_notes` | The notes of an instrument track in a saved song, part by part, each with the id `song_note_edit` takes, its pitch, velocity, song position and length. |
+| `song_note_edit` | Add, delete and change notes in a closed song's parts, by id. See [Notes in the song file](#notes-in-the-song-file). |
 | `song_envelopes` | Automation envelope points in a saved song: each envelope's points, numbered, with their position and stored value. |
 | `song_envelope_edit` | Move, delete or thin the points of an existing envelope in a closed song, in place. See [Automation envelope points](#automation-envelope-points). |
 | `song_import_audio` | Put a WAV or AIFF file (a loop counts) on an audio track of a closed song, at a position in seconds or bars. See [Importing audio files and loops](#importing-audio-files-and-loops). |
@@ -60,7 +62,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_open_song` / `live_switch_song` | Open a song by title or `.song` path, or bring forward one that is already open so the live tools work on it. See [Opening, creating and closing songs](#opening-creating-and-closing-songs). |
 | `song_templates` / `live_new_song` | The song templates (yours, then the factory ones), and a new song made from one under a new title, then opened. |
 | `live_close_song` | Close the open song safely: stop, save if it changed, then a deferred close. A song with unsaved changes is refused when `save` is false. |
-| `live_reload_song` | Close and reopen the open song safely, optionally routing channels, adding sends to existing buses or FX channels, loading sounds and writing the chord track in between: see [Editing the song file](#editing-the-song-file). |
+| `live_reload_song` | Close and reopen the open song safely, optionally routing channels, adding sends to existing buses or FX channels, loading sounds, writing the chord track and editing notes and controllers in between: see [Editing the song file](#editing-the-song-file). |
 | `live_io` / `live_set_io` | A song's Audio I/O Setup (Song Setup): each song input and output with the device ports it uses and the device's input and output counts, with warnings for unmapped inputs and ports past the device's count. Map them: copy every mapping from another device the song was used with, map Channel 1..N to device inputs 1..N, set single inputs or outputs, or set the main out pair. Scripts cannot reach this, so both work on the saved song (`Devices/audioiomanager.xml`): for the open song, `live_set_io` saves, closes, edits and reopens it like `live_reload_song`. Either takes `song` for a song on disk. |
 | `live_inserts` / `live_bypass_insert` | Plug-ins on each channel (slot, name, bypassed), and bypass one slot or the whole rack. |
 | `live_sends` / `live_set_send` | Each channel's sends (destination name, level 0..1 and in dB, mute, **pre or post fader**, **pan** as Studio One shows it), and set a level, mute, pre/post fader or pan (`"L50"`, `"R25"`, `"C"`, or -100..100). The send pan's display runs the other way from a channel pan's, so the tool checks the side Studio One shows after setting and mirrors the value if needed. Pre/post and pan need the device reinstalled (`npm run install-device`) and Studio One restarted. |
@@ -268,7 +270,7 @@ Some changes have no script call, so they are made in the saved `.song`: sounds 
 
 The chord track is edited the same way: see [The chord track](#the-chord-track).
 
-For a closed song use `song_mix_edit` / `song_load_sounds` / `song_chord_edit`. For the open one, `live_reload_song` does the whole pass: it stops the transport, saves if there is anything to save, checks every edit against the saved file, keeps it as `<song> before-edit.song.bak`, closes the song, writes the file, opens it again and waits for it. With nothing to change it just reloads the song from disk.
+For a closed song use `song_mix_edit` / `song_load_sounds` / `song_chord_edit` / `song_note_edit` / `song_controller_edit`. For the open one, `live_reload_song` does the whole pass: it stops the transport, saves if there is anything to save, checks every edit against the saved file, keeps it as `<song> before-edit.song.bak`, closes the song, writes the file, opens it again and waits for it. With nothing to change it just reloads the song from disk.
 
 **Closing a song from a script.** Run inside a bridge call, File/Close tears down the script that is running it, and Studio One 5.5.2 crashed (EXC_BAD_ACCESS in `jsengine`) doing exactly that right after a save. The bridge now hands song-closing commands to Studio One's `deferCommand`, which runs them after the call has returned. A Studio One still running an older bridge is refused rather than crashed: run `npm run install-device` and restart Studio One.
 
@@ -340,6 +342,8 @@ Each shape writes one lane: a CC number (1 mod wheel, 7 volume, 11 expression, 6
 - `fall`: bends down `semitones` over the last `beats` of each note, then resets.
 - `points`: the values you give, at the positions you give.
 
+`remove` deletes every point of a lane between `from` and `to` (song positions; an end left out reaches the edge of the part, so `{ "controller": 11 }` empties the lane). It runs before the shapes, so `remove` plus `points` over the same stretch changes those points rather than adding to them.
+
 Scoops and falls take `notes: "phrase-start"` / `"phrase-end"` to touch only notes after or before a gap. Every note shape also filters by `pitch` and `from`/`to`. Values are 0–127; pitch bend is in semitones over `bend_range` (the instrument's bend range, default 2). A shape replaces whatever its lane held over the stretch it covers, so running it again does not stack. The notes and every other lane are kept byte for byte, and the part is read back before the song is written.
 
 The format comes from `ccprobe.song` (`test/fixtures/`), which Studio One 5.5.2 saved from a MIDI file with known controller values. The `.musicx` is UBJSON, `{ timeFormat, events: [notes], envelopes: [lanes] }`. A lane looks like `{ identity: "Control/<n>", title, [stepcount], [bipolar], [autoreset], events: [{ start?, value }] }`:
@@ -349,6 +353,14 @@ The format comes from `ccprobe.song` (`test/fixtures/`), which Studio One 5.5.2 
 - `value` runs 0–1: a CC value is v/127, and pitch bend is the 14-bit bend divided by 16383, so centre is 0.50003.
 - Studio One draws straight lines between points and writes a MIDI step as two points at one beat.
 - Sustain and pitch bend lanes start with a reset point at beat -0.0005.
+
+### Notes in the song file
+
+`live_add_notes` and `live_edit_notes` change the open song's notes through the bridge. `song_note_edit` does it in the saved file, with no Studio One running, in the part's own `Performances/<track>/<part>(n).musicx`. For the open song, pass the same edits to `live_reload_song` as `notes` (one entry per track or part), and controller edits as `controllers`. They are checked against the saved file first; then the song is saved, closed, written and reopened, undo history is lost, and the old file is kept as `<song> before-edit.song.bak`.
+
+`song_part_notes` lists each part's notes with an id. `song_note_edit` takes `add` (`at` a song position, `pitch`, `length` in beats, `velocity` 1–127, default 100), `delete` (ids) and `update` (an id and any of `at`, `pitch`, `length`, `velocity`). Ids belong to a part, so with more than one part on the track, give `part` for deletes and updates; an add without it goes to the part whose span holds its position. A note has to start inside a part. Ids are never renumbered and a new note gets the largest id plus one. Notes stay sorted by start. Every note the edit does not touch keeps its bytes, and the part is read back before the song is written. Parts that share their notes change together.
+
+The note format and the editing rules are ported from [studio-one-file](https://github.com/halkawasemi/studio-one-file) (`songfile/musicx.py`, `songfile/editing.py`). A note is `{ start?, pitch, noteId, length, velocity }` in that key order. `start` and `length` are clip beats (`start` is left out at 0), and `velocity` runs 0–1 (a float32 of v/127). Songs saved by Studio One 4 have no `noteId`, so their notes are numbered in file order and stay without one.
 
 ### Automation envelope points
 
@@ -467,7 +479,7 @@ The Professional-only items were never probed on a Professional install, so whet
 
 - [tiwadara/StudioOneMcp](https://github.com/tiwadara/StudioOneMcp) drives Studio One through MIDI, Mackie Control and UI automation. It is write-only.
 - [Alari81/studio-control](https://github.com/Alari81/studio-control) proved the file-mailbox device pattern on Studio Pro 8. It uses a different, noncommercial license, and no code from it is included here.
-- [halkawasemi/studio-one-file](https://github.com/halkawasemi/studio-one-file) reads and edits `.song` files directly. Its chord-track format and key and chord estimation are ported into `src/chords.js` under its MIT license, copyright (c) 2026 halkawasemi, with the author's permission.
+- [halkawasemi/studio-one-file](https://github.com/halkawasemi/studio-one-file) reads and edits `.song` files directly. Parts of it are ported to JavaScript under its MIT license, copyright (c) 2026 halkawasemi, with the author's permission ([#5](https://github.com/NeanderthalMan/studio-one-mcp/issues/5)): the chord-track format and key and chord estimation (`src/chords.js`) and the note format and editing rules (`src/notefile.js`). No Python is bundled. `NOTICE` lists the ported files.
 - [CSources/Studio-Pro-Scripting-API-Reference](https://github.com/CSources/Studio-Pro-Scripting-API-Reference) is a community reference for the scripting API.
 
 Studio One is a trademark of PreSonus Audio Electronics / Fender. This project is not affiliated with either.

@@ -65,7 +65,7 @@ test('exposes the song and live tools', async () => {
     'live_redo', 'live_reload_song', 'live_remove_note_fx', 'live_rename_marker', 'live_run_macro', 'live_save', 'live_select_events', 'live_select_track', 'live_sends', 'live_set_automation',
     'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_switch_song', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
     'live_tracks', 'live_transport', 'live_undo', 'live_write_automation',
-    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_export_midi', 'song_history','song_import_audio', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_read', 'song_templates',
+    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_export_midi', 'song_history','song_import_audio', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_note_edit', 'song_part_notes', 'song_read', 'song_templates',
   ]);
 });
 
@@ -124,6 +124,17 @@ test('song_controller_edit writes a swell and song_controllers reads it back (so
   assert.equal(cc11.points[0].value, 10);
   assert.ok(cc11.points.some((p) => p.beats === 1 && p.value === 120));
   const bad = await call('song_controller_edit', { song: path, track: 'ccprobe', shapes: [{ shape: 'wobble' }] });
+  assert.equal(bad.isError, true);
+});
+
+test('song_note_edit adds a note and song_part_notes reads it back (so-5nm.3)', async () => {
+  const path = writeSong(join(mkdtempSync(join(tmpdir(), 's1notes-')), 'Notes.song'), { extras: true });
+  const edit = await call('song_note_edit', { song: path, track: 'Keys', add: [{ at: '2.2', pitch: 62, length: 0.5, velocity: 80 }], delete: [2] });
+  assert.equal(edit.isError, false, edit.text);
+  assert.match(edit.data.backup, /before-notes\.song\.bak$/);
+  const { data } = await call('song_part_notes', { song: path, track: 'Keys' });
+  assert.deepEqual(data.parts[0].notes.map((n) => [n.id, n.pitch, n.velocity]), [[1, 60, 102], [4, 62, 80]]);
+  const bad = await call('song_note_edit', { song: path, track: 'Keys', delete: [99] });
   assert.equal(bad.isError, true);
 });
 

@@ -62,7 +62,7 @@ export function fromRaw(n, raw, bendRange = 2) {
 
 // ---- finding the parts --------------------------------------------------------
 
-function trackOf(song, name) {
+export function trackOf(song, name) {
   const music = song.tracks.filter((t) => t.mediaType === 'Music');
   if (!name) throw new Error(`give a track: ${music.map((t) => t.name).join(', ') || 'this song has no instrument tracks'}`);
   const exact = music.filter((t) => t.name === name);
@@ -73,7 +73,7 @@ function trackOf(song, name) {
 }
 
 // The track's parts, each with its window in clip beats and the musicx it uses.
-function partsOf(song, trackName, part) {
+export function partsOf(song, trackName, part) {
   const track = trackOf(song, trackName);
   const media = new Map(song.media.map((m) => [m.id, m]));
   const all = track.events
@@ -91,7 +91,7 @@ function partsOf(song, trackName, part) {
 }
 
 // The bytes and decoded contents of a part's musicx.
-function performanceOf(zip, p) {
+export function performanceOf(zip, p) {
   const bytes = p.entry ? zip.raw(p.entry) : null;
   if (!bytes) throw new Error(`part ${p.index} (${p.name}): its notes file ${p.entry || '(none)'} is not in the song`);
   return { bytes: Buffer.from(bytes), perf: decodeUbjson(bytes) };
@@ -204,7 +204,7 @@ function newLane(n, points) {
 
 // Change one part's musicx. plan: Map lane number -> added points (raw values),
 // clear: lane numbers to remove. Returns the new bytes and per-lane counts.
-function rewriteMusicx(bytes, plan, clear) {
+function rewriteMusicx(bytes, plan, clear, removals = new Map()) {
   const top = spansAt(bytes, 0);
   const envEntry = top.entries.find((e) => e.key === 'envelopes');
   const lanes = [];
@@ -222,6 +222,23 @@ function rewriteMusicx(bytes, plan, clear) {
     report.push({ n, lane: laneName(n), cleared: had.reduce((c, l) => c + (l.env.events?.length || 0), 0) });
   }
   const kept = lanes.filter((l) => !clear.includes(l.n));
+  // Points removed from a stretch of a lane (removals: lane number -> [[lo, hi]] in clip beats).
+  for (const [n, spans] of removals) {
+    const lane = kept.find((l) => l.n === n);
+    if (!lane) {
+      report.push({ n, lane: laneName(n), removed: 0, note: 'the part has no such lane' });
+      continue;
+    }
+    const existing = (lane.env.events || []).map((e) => ({ beat: e.start ?? 0, value: e.value }));
+    const left = existing.filter((q) => !spans.some(([lo, hi]) => q.beat >= lo - EPS && q.beat <= hi + EPS));
+    if (left.length === existing.length) {
+      report.push({ n, lane: laneName(n), removed: 0, after: existing.length });
+      continue;
+    }
+    lane.raw = withEvents(lane.raw, left);
+    lane.env = { ...lane.env, events: left.map((q) => ({ start: q.beat, value: q.value })) };
+    report.push({ n, lane: laneName(n), title: lane.env.title, removed: existing.length - left.length, before: existing.length, after: left.length });
+  }
   for (const [n, added] of plan) {
     const lane = kept.find((l) => l.n === n);
     if (lane) {
@@ -247,11 +264,13 @@ function rewriteMusicx(bytes, plan, clear) {
 }
 
 // Write controller shapes into a track's parts in a song buffer.
-// edits: { track, part?, bend_range?, shapes?: [spec], clear?: [lane] }, a lane
-// being a CC number or "pitchbend". Returns the new buffer and what each part's
+// edits: { track, part?, bend_range?, shapes?: [spec], clear?: [lane],
+// remove?: [{ controller, from?, to? }] }, a lane being a CC number or
+// "pitchbend"; remove drops a lane's points between two song positions (open
+// ends reach the start or end of the part), and runs before the shapes. Returns the new buffer and what each part's
 // lanes hold afterwards (read back from the written bytes).
-export function controllerEdit(buf, { track, part, bend_range = 2, shapes = [], clear = [] } = {}, { path = 'song.song' } = {}) {
-  if (!shapes.length && !clear.length) throw new Error('give shapes to write, or lanes to clear');
+export function controllerEdit(buf, { track, part, bend_range = 2, shapes = [], clear = [], remove = [] } = {}, { path = 'song.song' } = {}) {
+  if (!shapes.length && !clear.length && !remove.length) throw new Error('give shapes to write, points to remove, or lanes to clear');
   if (!(bend_range > 0 && bend_range <= 48)) throw new Error('bend_range is the instrument\'s pitch bend range in semitones, 1-48');
   const clearN = clear.map((c) => {
     const lane = laneOf({ shape: 'points', controller: c });
@@ -261,6 +280,20 @@ export function controllerEdit(buf, { track, part, bend_range = 2, shapes = [], 
   const t = song._t;
   const zip = new Archive(buf);
   const { track: tr, parts } = partsOf(song, track, part);
+  const removeSpecs = remove.map((r, i) => {
+    const n = laneNumber(laneOf({ shape: 'points', controller: r.controller }));
+    const pos = (v, what) => {
+      try {
+        return t.toBeats(v);
+      } catch (e) {
+        throw new Error(`remove ${i + 1} ${what}: ${e.message}`);
+      }
+    };
+    const lo = r.from === undefined ? -Infinity : pos(r.from, 'from');
+    const hi = r.to === undefined ? Infinity : pos(r.to, 'to');
+    if (hi < lo) throw new Error(`remove ${i + 1}: to is before from`);
+    return { n, lo, hi };
+  });
   const done = new Set();
   const warnings = [];
   const results = [];
@@ -284,22 +317,30 @@ export function controllerEdit(buf, { track, part, bend_range = 2, shapes = [], 
       const raw = inside.map((q) => ({ beat: q.beat, value: toRaw(n, q.value, bend_range) }));
       plan.set(n, plan.has(n) ? mergePoints(plan.get(n), raw) : raw);
     }
-    if (!plan.size && !clearN.length) {
+    // Removal stretches in this part's clip beats; open ends reach the reset points before the clip too.
+    const removals = new Map();
+    for (const r of removeSpecs) {
+      const lo = r.lo === -Infinity ? -Infinity : r.lo - p.startBeats + p.offset;
+      const hi = r.hi === Infinity ? Infinity : r.hi - p.startBeats + p.offset;
+      removals.set(r.n, [...(removals.get(r.n) || []), [lo, hi]]);
+    }
+    if (!plan.size && !clearN.length && !removals.size) {
       results.push({ part: p.index, name: p.name, unchanged: 'no shape lands in this part' });
       continue;
     }
-    const { bytes: next, report } = rewriteMusicx(bytes, plan, clearN);
+    const { bytes: next, report } = rewriteMusicx(bytes, plan, clearN, removals);
     // Read it back before keeping it: the notes must be untouched and every lane decodable.
     const back = decodeUbjson(next);
     if (JSON.stringify(back.events) !== JSON.stringify(perf.events)) throw new Error(`part ${p.index}: the notes did not read back unchanged; nothing was saved`);
-    for (const r of report) {
+    for (const [j, r] of report.entries()) {
+      if (report.some((q, k) => k > j && q.n === r.n)) continue; // a later step on the same lane says what it holds
       const env = (back.envelopes || []).find((e) => numberOf(e.identity) === r.n);
-      if (r.after === undefined ? env && !plan.has(r.n) : !env || env.events.length !== r.after) throw new Error(`part ${p.index}: lane ${r.lane} did not read back as written; nothing was saved`);
+      if (r.after === undefined ? env && !plan.has(r.n) && !removals.has(r.n) : !env || (env.events || []).length !== r.after) throw new Error(`part ${p.index}: lane ${r.lane} did not read back as written; nothing was saved`);
     }
     zip.set(p.entry, new Uint8Array(next));
     results.push({ part: p.index, name: p.name, ...(p.useCount > 1 ? { shared: `notes shared with ${p.useCount - 1} other part(s), which change too` } : {}), lanes: report.map(({ n, ...r }) => r), ...(dropped ? { droppedOutsidePart: dropped } : {}) });
   }
-  if (!results.some((r) => r.lanes)) throw new Error(`nothing to write: no shape lands in ${part ? `part ${part}` : 'any part'} of ${tr.name} (positions are song positions; vibrato, scoop and fall need notes)`);
+  if (!results.some((r) => r.lanes?.some((l) => l.cleared !== undefined || l.written || l.removed))) throw new Error(`nothing to write: no shape lands in ${part ? `part ${part}` : 'any part'} of ${tr.name} (positions are song positions; vibrato, scoop and fall need notes)`);
   const buffer = zip.toBuffer();
   const after = readControllers(buffer, { track: tr.name, part, bend_range }, { path });
   return { buffer, track: tr.name, bendRange: bend_range, parts: results, ...(warnings.length ? { warnings } : {}), readBack: after.parts.map((q) => ({ part: q.part, lanes: q.lanes.map((l) => ({ lane: l.lane, points: l.points.length })) })) };
