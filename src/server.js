@@ -22,6 +22,7 @@ import { songMixer, mixEdit, fileMixEdit, liveAddSendTo } from './mixfile.js';
 import { songChords, chordEdit, fileChordEdit, QUALITIES } from './chordfile.js';
 import { songControllers, controllerEdit, fileControllerEdit } from './controllers.js';
 import { songPartNotes, fileNoteEdit, partEdits } from './notefile.js';
+import { songPatterns, filePatternEdit, patternEdits } from './patternfile.js';
 import { songPluginState, filePluginStateEdit, filePluginTransplant, pluginStateEdit, pluginTransplant } from './pluginstate.js';
 import { songEnvelopes, envelopeEdit, fileEnvelopeEdit } from './envelopes.js';
 import { songIo, ioEdit, fileIoEdit } from './audioio.js';
@@ -791,6 +792,71 @@ server.tool(
   guard(({ song, ...edits }) => fileNoteEdit(resolveSong(song).path, edits)),
 );
 
+// ---- Patterns (so-97c.4) ------------------------------------------------------------
+// Studio One 5.5.2 scripts can convert a part to a pattern but cannot reach its
+// steps, length or variations (so-97c.1), so patterns are written into the saved
+// song: a MusicPatternPart in song.xml, its clip in mediapool.xml, its variations
+// in Performances/<track>/<name>(n).pattern.
+
+const PATTERN_NOTES = z
+  .array(
+    z.object({
+      step: z.number().int().min(1).describe('Step number, from 1'),
+      pitch: z.number().int().min(0).max(127).describe('MIDI note number (the drum lane: 36 kick, 38 snare, 42 closed hat in GM)'),
+      velocity: z.number().min(1).max(127).optional().describe('1-127, default 100'),
+      muted: z.boolean().optional().describe('The step is there but switched off'),
+    }),
+  )
+  .describe('Every note of the variation; replaces the ones it had');
+const PATTERN_EDIT = {
+  track: z.string().describe('Instrument track name'),
+  part: z.number().int().min(1).optional().describe('Which pattern part to change, counted from 1 in time order (song_patterns lists them); needed when the track has more than one'),
+  create: z
+    .object({
+      at: TIME.describe('Where the new pattern part starts: seconds or "bar.beat"'),
+      name: z.string().optional().describe('Name of the part (default the track name)'),
+    })
+    .optional()
+    .describe('Make a new pattern part instead of changing one'),
+  steps: z.number().int().min(1).max(128).optional().describe('Steps in every variation (default 16 for a new pattern)'),
+  step_length: z.number().positive().max(4).optional().describe('Length of a step in beats, for every variation: 0.25 = 16th (default), 0.5 = 8th, 0.125 = 32nd'),
+  melodic: z.boolean().optional().describe('Melodic mode instead of drum mode, for every variation'),
+  variations: z
+    .array(
+      z.object({
+        title: z.string().optional().describe('Default: the old title, or "Variation n"'),
+        steps: z.number().int().min(1).max(128).optional(),
+        step_length: z.number().positive().max(4).optional(),
+        melodic: z.boolean().optional(),
+        notes: PATTERN_NOTES.optional().describe('Every note of the variation; left out keeps the notes it had'),
+      }),
+    )
+    .optional()
+    .describe('The whole list of variations, in order. Entry n keeps the id, title and notes of the variation n that was there unless it gives new ones; variations past the end of the list are deleted. A new pattern gets one empty variation without it'),
+  active: z.union([z.number().int().min(1), z.string()]).optional().describe('The variation the part plays: a number from 1 or a title'),
+  length: z.number().positive().optional().describe('Length of the part in beats; it loops its variation to fill it (default for a new pattern: one pass of the variation)'),
+};
+const PATTERN_HELP =
+  "Creates pattern parts (Studio One's drum/step sequencer) on an instrument track, and sets their steps, length and variations, in the saved song: the part in Song/song.xml, its clip in the media pool, its variations in Performances/<track>/<name>(n).pattern. Studio One's scripts cannot reach a pattern's steps (convert a part to a pattern live with live_command \"Instrument Parts/Convert Part to Pattern\" on a selection). Variation ids are kept, so parts that play one still do; every step of a variation it does not replace is kept as it was. The result is read back before it is saved. Parts that share a pattern change together. ";
+
+server.tool(
+  'song_patterns',
+  "The pattern parts of a saved song (Studio One's step-sequencer parts): per instrument track, each part's position, length, the variation it plays, and every variation with its steps, step length and notes (step from 1, pitch, velocity 1-127, muted). Without `song`, the last save of the song open in Studio One.",
+  {
+    song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'),
+    track: z.string().optional().describe('Only this instrument track (default: every track that has patterns)'),
+    part: z.number().int().min(1).optional().describe('With track: only this pattern part, counted from 1 in time order'),
+  },
+  guard(async ({ song, ...opts }) => songPatterns(song ? resolveSong(song).path : await openSongPath(), opts)),
+);
+
+server.tool(
+  'song_pattern_edit',
+  PATTERN_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_reload_song with patterns; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-patterns.song.bak".',
+  { song: z.string().describe('Song title or .song path'), edits: z.array(z.object(PATTERN_EDIT)).min(1).describe('Pattern edits, applied in order') },
+  guard(({ song, edits }) => filePatternEdit(resolveSong(song).path, edits)),
+);
+
 // ---- A plug-in's saved state (so-5nm.2, ported from studio-one-file) --------------
 // Text-state plug-ins (Toontrack EZdrummer 3, EZbass, EZkeys 2) edited
 // parameter by parameter, and any plug-in's whole state carried between songs.
@@ -983,7 +1049,7 @@ server.tool(
 server.tool(
   'live_reload_song',
   "The safe way to close and reopen the song open in Studio One, optionally changing it in between: stops the transport, saves (when there is anything to save), closes the song through the bridge (deferred: File/Close run from a script crashed Studio One), applies routes, sends and sounds to the saved file, opens it again and waits for it (about 10-30 s). " +
-    MIX_HELP + 'sounds as in live_load_sounds. chords / chords_from_notes write the chord track as song_chord_edit does. notes add, delete and change notes as song_note_edit does (ids from song_part_notes after a save); controllers write or remove controller points as song_controller_edit does. plugin_state sets text-state plug-in parameters as song_plugin_state_edit does; transplant carries whole plug-in states as song_plugin_transplant does. Everything is checked against the saved file before the song is closed; the old file is kept as "<song> before-edit.song.bak". Undo history is lost. With nothing to change it just reloads the song from disk.',
+    MIX_HELP + 'sounds as in live_load_sounds. chords / chords_from_notes write the chord track as song_chord_edit does. notes add, delete and change notes as song_note_edit does (ids from song_part_notes after a save); controllers write or remove controller points as song_controller_edit does. patterns create and edit pattern parts as song_pattern_edit does. plugin_state sets text-state plug-in parameters as song_plugin_state_edit does; transplant carries whole plug-in states as song_plugin_transplant does. Everything is checked against the saved file before the song is closed; the old file is kept as "<song> before-edit.song.bak". Undo history is lost. With nothing to change it just reloads the song from disk.',
   {
     routes: ROUTES.optional(),
     sends: SENDS.optional(),
@@ -992,10 +1058,11 @@ server.tool(
     chords_from_notes: z.boolean().optional().describe('Fill the chord track from the notes, as song_chord_edit from_notes'),
     notes: z.array(z.object(NOTE_EDIT)).optional().describe('Note edits, one entry per track (or part), as song_note_edit takes them'),
     controllers: z.array(z.object(CONTROLLER_EDIT)).optional().describe('Controller edits, one entry per track (or part), as song_controller_edit takes them'),
+    patterns: z.array(z.object(PATTERN_EDIT)).optional().describe('Pattern edits, applied in order, as song_pattern_edit takes them'),
     plugin_state: z.array(z.object({ ...PLUGIN_AT, set: PLUGIN_SET })).optional().describe('Plug-in parameter edits, one entry per plug-in, as song_plugin_state_edit takes them'),
     transplant: z.array(z.object({ ...PLUGIN_AT, from: PLUGIN_FROM, force: z.boolean().optional() })).optional().describe('Whole plug-in states to carry in, as song_plugin_transplant takes them'),
   },
-  guard(async ({ routes = [], sends = [], sounds = [], chords = [], chords_from_notes = false, notes = [], controllers = [], plugin_state = [], transplant = [] }) => {
+  guard(async ({ routes = [], sends = [], sounds = [], chords = [], chords_from_notes = false, notes = [], controllers = [], patterns = [], plugin_state = [], transplant = [] }) => {
     const resolveSongPath = (s) => resolveSong(s).path;
     const chordEdits = chords.length ? { chords } : chords_from_notes ? { from_notes: true } : null;
     const transplants = transplant.map(transplantRequest);
@@ -1014,12 +1081,13 @@ server.tool(
       return { buffer: buf, ...out };
     };
     // Note, controller and plug-in edits are checked against the saved file before anything is closed.
-    if (notes.length || controllers.length || plugin_state.length || transplants.length) {
+    if (notes.length || controllers.length || patterns.length || plugin_state.length || transplants.length) {
       const saved = readFileSync(await openSongPath());
       partEdits(saved, { notes, controllers });
+      if (patterns.length) patternEdits(saved, patterns);
       pluginEdits(saved);
     }
-    const edit = routes.length || sends.length || sounds.length || chordEdits || notes.length || controllers.length || plugin_state.length || transplants.length
+    const edit = routes.length || sends.length || sounds.length || chordEdits || notes.length || controllers.length || patterns.length || plugin_state.length || transplants.length
       ? (buf) => {
           const out = {};
           if (sounds.length) ({ buffer: buf, loaded: out.loaded } = loadSounds(buf, sounds, { resolveSongPath }));
@@ -1034,6 +1102,7 @@ server.tool(
             buf = buffer;
             Object.assign(out, report);
           }
+          if (patterns.length) ({ buffer: buf, patterns: out.patterns } = patternEdits(buf, patterns));
           if (plugin_state.length || transplants.length) {
             const { buffer, ...report } = pluginEdits(buf);
             buf = buffer;

@@ -65,7 +65,7 @@ test('exposes the song and live tools', async () => {
     'live_redo', 'live_reload_song', 'live_remove_note_fx', 'live_rename_marker', 'live_run_macro', 'live_save', 'live_select_events', 'live_select_track', 'live_sends', 'live_set_automation',
     'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_switch_song', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
     'live_tracks', 'live_transport', 'live_undo', 'live_write_automation',
-    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_export_midi', 'song_history','song_import_audio', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_note_edit', 'song_part_notes', 'song_plugin_state', 'song_plugin_state_edit', 'song_plugin_transplant', 'song_read', 'song_templates',
+    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_export_midi', 'song_history','song_import_audio', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_note_edit', 'song_part_notes', 'song_pattern_edit', 'song_patterns', 'song_plugin_state', 'song_plugin_state_edit', 'song_plugin_transplant', 'song_read', 'song_templates',
   ]);
 });
 
