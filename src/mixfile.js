@@ -20,7 +20,7 @@
 // textual, so the rest of the file stays as Studio One wrote it.
 import { readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import { Archive } from './instruments.js';
-import { backupPath } from './reload.js';
+import { backupPath, liveEditSong } from './reload.js';
 
 export const MIXER = 'Devices/audiomixer.xml';
 
@@ -242,4 +242,14 @@ export function fileMixEdit(path, edits) {
   copyFileSync(path, backup);
   writeFileSync(path, buffer);
   return { song: path, backup, changes };
+}
+
+// live_add_send with `to`: a send from a channel to a bus or FX channel that already
+// exists, in the song open in Studio One (#4). Scripts cannot do this on 5.5.2
+// (so-d4c.1 survey), so it goes through the reload pass: save, close, write the
+// send, reopen. Returns the channel's sends as the reopened song has them.
+export async function liveAddSendTo(call, { channel, to, level_db, prefader }, opts = {}) {
+  const r = await liveEditSong(call, (buf) => mixEdit(buf, { sends: [{ channel, to, level_db, prefader }] }), { backupAs: 'send', ...opts });
+  const chan = songMixer(readFileSync(r.song)).find((c) => c.channel === channel);
+  return { ...r, channel, sends: chan ? chan.sends : [] };
 }
