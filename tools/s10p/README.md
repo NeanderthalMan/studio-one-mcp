@@ -166,3 +166,26 @@ matches), found `unzip` refusing the packages, read the headers with `xxd` to fi
 pass over the binaries. so-97c.4 used `mdfind`, a probe script piped to `ssh bash -s`,
 grep counts over `templates/*.data`, and an `scp` and local `unzip` of one template.
 (Filed as so-69n.)
+
+### `s10p-tests`
+
+Runs the unit suite (`node --test test/*.test.js`, what `npm test` runs) and says which
+failures are new compared with `main`: `s10p-tests [--dir <worktree>] [--base main] [--json]`.
+`npm run gate` is the same command. When anything fails it runs the suite again at the
+merge base of `HEAD` and `--base`, in a throwaway detached checkout, and marks each failing
+test `new` or `already failing`. A test on the short `MACHINE_FAILURES` list in
+`tools/s10p/lib/gatetests.js` (the RtMidi/ALSA one, "a port that does not exist gives setup
+instructions") counts as already failing without running the base. Tests are matched by name.
+
+`test/gate.mjs` runs it as the one suite `b7e-shipgate` finds in this repo (beadcause lists
+`test/*.mjs`), so a delivery gets a gate record instead of `no suites found`.
+
+**Exit codes.** 0 nothing new (all pass, or every failure already fails). 1 at least one
+new failure. 2 bad usage, or the suite could not run (no test files, no merge base).
+
+**What went wrong without it.** Eight sessions (so-1hh.3, so-ooa.3, so-ooa.2, so-ciz.2,
+so-hhn.3, so-9jm.2, so-d4c.12, so-1hh.2) each ran `npm test`, saw the one ALSA failure, and
+proved by hand that it failed before their change: grepping `test/*.js`, re-running in the
+main checkout, `git stash list` (refused by the worktree guard), logging to a scratchpad.
+Then `b7e-shipgate` said `no suites found` and each wrote the "ALSA test also fails on main"
+line for `deliver.js --tests` by hand. (Filed as so-1hh.4.)
