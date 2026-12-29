@@ -22,6 +22,11 @@
 // A track without names has an empty <Music.PitchNameList x:id="pitchNameFallbacks"/>,
 // or (songs saved before the track was ever opened in an editor) no
 // x:id="attributes" element at all. drumMode="1" opens the editor in Drum View.
+// NOT LOADED by Studio One 5.5.2 (so-97c.9): a song written this way opens in
+// Drum View with unnamed rows, and the next save drops the list (drumMode
+// stays). The template's Impact tracks get their names from Impact itself.
+// so-97c.11 is finding where user-set names are kept.
+//
 // A .pitchlist file (Studio One's own Pitch Names presets) is the same list as
 // a file: <Music.PitchNameList><Music.PitchName pitch="36" name="Bass Drum"/>...
 //
