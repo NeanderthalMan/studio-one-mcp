@@ -47,7 +47,7 @@ const songXml = `﻿<?xml version="1.0" encoding="UTF-8"?>
 </Song>`;
 
 const mediaXml = `<MediaPool><Attributes x:id="rootFolder"><MediaFolder name="Audio">
-  <AudioClip mediaID="{CLIP-1}"><Url x:id="path" type="1" url="file:///tmp/Media/Vox%201.wav"/>
+  <AudioClip mediaID="{CLIP-1}"><Url x:id="path" type="1" url="file:///tmp/Media/Vox 1.wav"/>
     <Attributes x:id="format" frameCount="176400" sampleRate="44100" numChannels="1" bitDepth="24"/></AudioClip>
   <AudioClip mediaID="{CLIP-2}"><Url x:id="path" type="1" url="file:///tmp/Media/Vox 2.wav"/>
     <Attributes x:id="format" frameCount="132300" sampleRate="44100" numChannels="1" bitDepth="24"/></AudioClip>

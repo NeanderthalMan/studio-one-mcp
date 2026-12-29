@@ -34,7 +34,7 @@ test('takes: active layer drives track events; positions cross tempo and meter c
   // beat 34 = 32 beats at 0.5s (16s) + 2 beats at 1s → 18s; bar 9 is at beat 32 so this is bar 9 beat 3.
   assert.deepEqual([ev.start.bar, ev.start.beat, ev.start.seconds, ev.lengthSeconds], [9, 3, 18, 3]);
   assert.equal(ev.file, '/tmp/Media/Vox 2.wav');
-  assert.equal(vox.layers[0].events[0].file, '/tmp/Media/Vox 1.wav', 'file URLs are decoded');
+  assert.equal(vox.layers[0].events[0].file, '/tmp/Media/Vox 1.wav', 'a file URL is the plain path');
 });
 
 test('mixer: dB, pan, mute, inserts without rack state entries', () => {
@@ -128,6 +128,47 @@ test('importAudio puts a clip in the pool and an event on the active take, sized
   const s2 = readSong(path, { buffer: again.buffer });
   assert.equal(s2.media.filter((m) => m.file === wav).length, 1);
   assert.equal(s2.media.find((m) => m.id === imported.clipId).useCount, 2);
+});
+
+test('importAudio writes the clip and event the way Studio One saves them (so-ooa.6)', () => {
+  const path = fixture();
+  // Studio One reads a clip URL literally: percent-encoded, the file is "missing".
+  const wav = writeWav(join(audioDir(), "Loop 50%20 #1 é & 'x'.wav"), { frames: 3 * 44100 });
+  const { buffer, imported } = importAudio(readFileSync(path), { file: wav, track: 'Vox', position: '8' }, { path });
+  const files = unzipSync(buffer);
+  const clip = strFromU8(files['Song/mediapool.xml']).split('<AudioClip').find((c) => c.includes(imported.clipId));
+  assert.ok(clip.includes(`url="file://${wav.replace(/&/g, '&amp;')}"`), clip);
+  assert.match(clip, /<AudioTempoMap x:id="tempoMap" tempoApproved="1"\/>/);
+  // The length is in seconds (timeFormat 0), the start in beats. A length in beats
+  // is taken at 120 bpm whatever the song's tempo, which cut the audio short.
+  const event = strFromU8(files['Song/song.xml']).match(/<AudioEvent\b[^>]*name="Loop[^>]*>/)[0];
+  assert.match(event, / timeFormat="0" start="28" length="3" /);
+  assert.equal(readSong(path, { buffer }).tracks[0].events.find((e) => e.clipId === imported.clipId).file, wav);
+});
+
+test('importAudio sizes an event on a clip with a file tempo in the clip\'s beats', () => {
+  const path = fixture();
+  const wav = writeWav(join(audioDir(), 'Loop.wav'), { frames: 3 * 44100 });
+  const withClip = (segments) => {
+    const entries = unzipSync(readFileSync(path));
+    entries['Song/mediapool.xml'] = strToU8(strFromU8(entries['Song/mediapool.xml']).replace('</MediaFolder>', `<AudioClip mediaID="{CLIP-T}" useCount="1"><Url x:id="path" type="1" url="file://${wav}"/><AudioTempoMap x:id="tempoMap" tempoApproved="1">${segments}</AudioTempoMap></AudioClip></MediaFolder>`));
+    return Buffer.from(zipSync(entries));
+  };
+  // 3 s at the clip's 80 bpm is 4 beats, stretched to 2 s where the song runs at 120.
+  const { buffer, imported } = importAudio(withClip('<AudioTempoMapSegment offset="0" tempo="0.75"/>'), { file: wav, track: 'Vox', position: '2' }, { path });
+  assert.deepEqual([imported.clipId, imported.reusedClip, imported.stretchedFromBpm, imported.lengthBeats, imported.lengthSeconds], ['{CLIP-T}', true, 80, 4, 2]);
+  assert.match(strFromU8(unzipSync(buffer)['Song/song.xml']), /clipID="\{CLIP-T\}" timeFormat="2" start="4" length="4"/);
+  const two = withClip('<AudioTempoMapSegment offset="0" tempo="0.75"/><AudioTempoMapSegment offset="1" tempo="0.5"/>');
+  assert.throws(() => importAudio(two, { file: wav, track: 'Vox', position: '2' }, { path }), /tempo map of its own/);
+});
+
+test('an event Studio One saved in seconds (timeFormat 0) reads at its real length', () => {
+  const path = fixture();
+  const entries = unzipSync(readFileSync(path));
+  // Beat 28 is 14 s; 3 s from there cross into 60 bpm at beat 32, so 5 beats.
+  entries['Song/song.xml'] = strToU8(strFromU8(entries['Song/song.xml']).replace('<AudioEvent clipID="{CLIP-2}" timeFormat="2" start="34" length="3"', '<AudioEvent clipID="{CLIP-2}" timeFormat="0" start="28" length="3" offset="1.5"'));
+  const ev = readSong(path, { buffer: Buffer.from(zipSync(entries)) }).tracks[0].events[0];
+  assert.deepEqual([ev.start.beats, ev.lengthBeats, ev.lengthSeconds, ev.clipOffsetSeconds, ev.clipOffsetBeats], [28, 5, 3, 1.5, undefined]);
 });
 
 test('importAudio onto a track with no events yet, and into a pool with no Audio folder', () => {
