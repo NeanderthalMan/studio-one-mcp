@@ -17,6 +17,7 @@
   "scripts": {
     "start": "node src/cli.js",
     "test": "node --test test/*.test.js",
+    "gate": "node tools/s10p/bin/s10p-tests",
     "install-device": "node scripts/install-device.js",
     "test:live": "node --test --test-concurrency=1 test/live/*.test.js",
     "setup": "node src/cli.js setup",
