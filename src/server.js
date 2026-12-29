@@ -46,6 +46,7 @@ import { liveSends, setSend, liveChannels, setChannel, sampleMeters, inputMeters
 import { snapshot } from './snapshots.js';
 import { livePluginPreset } from './presets.js';
 import { listChains, liveFxChain, liveAddMultiInstrument } from './fxchains.js';
+import { channelPreset, fatChannel } from './channelpresets.js';
 import { mixSnapshot } from './mixsnap.js';
 import { bounce } from './bounce.js';
 import { diffSongs } from './diff.js';
@@ -1680,6 +1681,37 @@ server.tool(
     overwrite: z.boolean().optional().describe('save: replace an FX chain of that name'),
   },
   guard((a) => liveFxChain(call, a)),
+);
+
+server.tool(
+  'live_channel_preset',
+  "Channel presets: a mixer channel's inserts (in order, with each plug-in's settings and bypass) plus its volume, pan and, where it has Input Controls, input gain and polarity, kept under a name in the studio-one-mcp data folder. list: the saved ones (preset filters by name). save: SAVES the open song if it has changes, then reads the channel from the file. load: REPLACES the channel's inserts with the preset's and sets its volume and pan (inserts: false or settings: false keeps that part), by stopping the transport, saving, closing the song, writing the file (the old one is kept as \"<song> before-channel-preset.song.bak\") and reopening it (about 10-30 s; undo history is lost). Sends, routing, mute, solo and post-fader inserts are not part of a preset. With song (a .song path), save and load work on that saved file and leave Studio One alone. Studio One's own channel-preset commands only open dialogs, so this goes through the song file.",
+  {
+    action: z.enum(['list', 'save', 'load']),
+    channel: z.string().optional().describe('save/load: mixer channel label'),
+    preset: z.string().optional().describe('load: the preset ("Name" or "Folder/Name", or a .channelpreset path); list: a name filter'),
+    name: z.string().optional().describe("save: the new preset's name"),
+    folder: z.string().optional().describe('save: a sub-folder, e.g. "Vocals"'),
+    overwrite: z.boolean().optional().describe('save: replace a preset of that name'),
+    inserts: z.boolean().optional().describe('load: false keeps the channel\'s own inserts'),
+    settings: z.boolean().optional().describe('load: false keeps the channel\'s volume, pan and input settings'),
+    song: z.string().optional().describe('A saved .song file to work on instead of the song open in Studio One'),
+  },
+  guard((a) => channelPreset(call, a)),
+);
+
+server.tool(
+  'live_fat_channel',
+  'The Fat Channel on a mixer channel of the running Studio One, driven as one unit: finds it in the inserts (add: true adds one if there is none; one live_undo removes it), sets any number of its parameters in one call (set: {"comp.threshold": "-20 dB", "comp.on": 1, "filter.hpf": "80 Hz"}: a string is display text, a number a raw value), bypasses or un-bypasses it (bypassed), and returns its parameters by section (filter, gate, comp, eq, limiter...), optionally one section. Changes come back with before/after; set the "before" values to revert.',
+  {
+    channel: z.string().describe('Mixer channel label'),
+    slot: z.number().int().optional().describe('Insert slot, when the channel has more than one Fat Channel'),
+    add: z.boolean().optional().describe('Add a Fat Channel if the channel has none'),
+    set: z.record(z.string(), z.union([z.string(), z.number()])).optional().describe('Parameter name -> display text or raw value'),
+    bypassed: z.boolean().optional(),
+    section: z.string().optional().describe('Only read back this section, e.g. "comp" or "eq"'),
+  },
+  guard((a) => fatChannel(call, a)),
 );
 
 server.tool(
