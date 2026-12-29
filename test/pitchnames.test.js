@@ -110,7 +110,16 @@ test('reading: a track with no attributes element has no names; a template-shape
 });
 
 test('applying a set to a track that has no attributes element adds one before its events', () => {
-  const r = pitchNameEdit(probe(), { track: TRACK, set: 'GM Drums', drum_mode: true });
+  // The built-in GM Drums, also on a machine that has Studio One's own file.
+  const env = process.env.STUDIO_ONE_PITCH_NAMES;
+  process.env.STUDIO_ONE_PITCH_NAMES = '/no/such/folder';
+  let r;
+  try {
+    r = pitchNameEdit(probe(), { track: TRACK, set: 'GM Drums', drum_mode: true });
+  } finally {
+    if (env === undefined) delete process.env.STUDIO_ONE_PITCH_NAMES;
+    else process.env.STUDIO_ONE_PITCH_NAMES = env;
+  }
   assert.equal(r.before, 0);
   assert.equal(r.names.length, 47);
   assert.equal(r.drumMode, true);
