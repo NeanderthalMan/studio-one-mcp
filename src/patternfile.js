@@ -29,6 +29,8 @@
 //    start is the step index from 0 (left out at 0), stepLength is in beats
 //    (0.25 = a 16th), velocity is 0..1 holding a float32, mute="1" is a step
 //    that is there but switched off. melodic="1" is the melodic (not drum) mode.
+//    Studio One adds noteId="n" to each step when it saves; it opens steps
+//    without one, so new steps are written without it.
 // Attributes this does not know are kept as they were on every variation and
 // step the edit does not replace.
 import { readFileSync, writeFileSync, copyFileSync } from 'node:fs';
