@@ -76,13 +76,42 @@ test('exposes the song and live tools', async () => {
     'fx_chains', 'live_fx_chain',
     'instrument_presets',
     'live_add_bus', 'live_add_instrument_track', 'live_add_marker', 'live_add_notes', 'live_add_plugin', 'live_add_send', 'live_add_track', 'live_arranger', 'live_bounce', 'live_bypass_insert', 'live_changes', 'live_channels', 'live_close_song', 'live_command', 'live_create_part', 'live_delete_marker',
-    'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_edit_pitch_names', 'live_eval', 'live_events', 'live_fades', 'live_import_audio', 'live_import_midi', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_pitch_names', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
+    'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_edit_pitch_names', 'live_enable_outputs', 'live_eval', 'live_events', 'live_fades', 'live_import_audio', 'live_import_midi', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_pitch_names', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
     'live_redo', 'live_reload_song', 'live_remove_note_fx', 'live_rename_marker', 'live_run_macro', 'live_save', 'live_select_events', 'live_select_track', 'live_sends', 'live_set_automation',
     'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_switch_song', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
     'live_tracks', 'live_transport', 'live_undo', 'live_write_automation',
-    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_export_midi', 'song_history','song_import_audio', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_note_edit', 'song_part_notes', 'song_pattern_edit', 'song_patterns', 'song_pitch_name_edit', 'song_pitch_names', 'song_plugin_state', 'song_plugin_state_edit', 'song_plugin_transplant', 'song_read', 'song_templates',
+    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_export_midi', 'song_enable_outputs', 'song_history','song_import_audio', 'song_instrument_outputs', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_note_edit', 'song_part_notes', 'song_pattern_edit', 'song_patterns', 'song_pitch_name_edit', 'song_pitch_names', 'song_plugin_state', 'song_plugin_state_edit', 'song_plugin_transplant', 'song_read', 'song_templates',
     'pitch_name_sets',
   ].sort());
+});
+
+test('song_instrument_outputs and song_enable_outputs give an Impact output its own mixer channel (so-9jm.4)', async () => {
+  const enc = (s) => new TextEncoder().encode(s);
+  const ports = ['Impact St 1', 'Impact St 2', 'Impact M 1'].map((l, i) => `\t\t\t\t\t<PortDescription ${i ? '' : 'flags="3" '}subType="${i === 2 ? 1 : 3}" label="${l}"/>`).join('\n');
+  const synths = `<?xml version="1.0" encoding="UTF-8"?>\n<AudioSynthFolder>\n\t<Attributes name="Inst01">\n\t\t<Attributes x:id="deviceData" name="Impact">\n\t\t\t<UID x:id="uniqueID" uid="{DEV-1}"/>\n\t\t</Attributes>\n\t\t<Attributes x:id="ghostData" presetType="fxpreset">\n\t\t\t<Attributes x:id="classInfo" classID="{3713E26C-2FCA-4024-9F25-17E9D2BE2B9B}" name="Impact" category="AudioSynth" subCategory="(Native)/Sampler/Drum"/>\n\t\t\t<Attributes x:id="IO">\n\t\t\t\t<List x:id="audioOutputs">\n${ports}\n\t\t\t\t</List>\n\t\t\t</Attributes>\n\t\t</Attributes>\n\t\t<List x:id="synthChannels">\n\t\t\t<UID uid="{CH-1}"/>\n\t\t</List>\n\t</Attributes>\n</AudioSynthFolder>`;
+  const tracks = `<MusicTrackDevice>\n\t\t\t<MusicTrackChannel name="Channel01" label="Drums">\n\t\t\t\t<Connection x:id="destination" objectID="{DEV-1}/MusicInput00" friendlyName="1 - Impact/Sampler Input"/>\n\t\t\t</MusicTrackChannel>\n</MusicTrackDevice>`;
+  const mixer = `<AudioMixer>\n\t\t<ChannelGroup name="AudioSynth" flags="1">\n\t\t\t<AudioSynthChannel gain="1" pan="0.5" name="Channel01" label="Drums" color="FF000000" synthPort="0">\n\t\t\t\t<UID x:id="uniqueID" uid="{CH-1}"/>\n\t\t\t\t<Connection x:id="destination" objectID="{MAIN}/Input" friendlyName="Main"/>\n\t\t\t</AudioSynthChannel>\n\t\t</ChannelGroup>\n</AudioMixer>`;
+  const dir = mkdtempSync(join(tmpdir(), 's1drums-'));
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, 'Drum Song.song');
+  writeFileSync(path, zipSync({ 'Devices/audiosynthfolder.xml': enc(synths), 'Devices/musictrackdevice.xml': enc(tracks), 'Devices/audiomixer.xml': enc(mixer) }));
+
+  const before = await call('song_instrument_outputs', { song: path });
+  assert.equal(before.isError, false, before.text);
+  assert.deepEqual(before.data[0].outputs.map((o) => [o.label, o.stereo, o.channel]), [['Impact St 1', true, 'Drums'], ['Impact St 2', true, null], ['Impact M 1', false, null]]);
+
+  const r = await call('song_enable_outputs', { song: path, outputs: [{ track: 'Drums', outputs: [2, 'Impact M 1'] }] });
+  assert.equal(r.isError, false, r.text);
+  assert.deepEqual(r.data.outputs[0].enabled, [{ port: 2, output: 'Impact St 2', channel: 'Impact St 2' }, { port: 3, output: 'Impact M 1', channel: 'Impact M 1' }]);
+  assert.match(r.data.backup, /Drum Song before-outputs\.song\.bak$/);
+  const mx = new TextDecoder().decode(unzipSync(readFileSync(path))['Devices/audiomixer.xml']);
+  assert.match(mx, /label="Impact M 1"[^>]*synthPort="2">\s*<SpeakerSetup x:id="speakerType" type="Mono"\/>/);
+  const after = await call('song_instrument_outputs', { song: path, track: 'Drums' });
+  assert.deepEqual(after.data[0].outputs.map((o) => o.enabled), [true, true, true]);
+
+  const bad = await call('song_enable_outputs', { song: path, outputs: [{ track: 'Drums', outputs: ['Impact St 9'] }] });
+  assert.equal(bad.isError, true);
+  assert.match(bad.text, /no output "Impact St 9". Its outputs: 1 Impact St 1, 2 Impact St 2, 3 Impact M 1/);
 });
 
 test('live_io on a saved song with no audio device says so', async () => {

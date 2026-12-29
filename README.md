@@ -24,6 +24,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `song_instruments` | The instrument tracks of a saved song: which instrument each plays and the sound loaded (preset name, or kit name and sample count for Impact; an empty kit has 0 samples and plays nothing). |
 | `instrument_presets` | Factory and user presets for an instrument or effect (Mai Tai, Mojito, Presence, Pro EQ…) by folder and name, from the preset folders on disk. |
 | `song_load_sounds` | Load sounds into a closed song's instrument tracks: see [Loading sounds](#loading-sounds). |
+| `song_instrument_outputs` / `song_enable_outputs` | Each instrument's outputs in a saved song (on or off, mono or stereo, the mixer channel each feeds), and turning extra ones on in a closed song: see [Instrument outputs](#instrument-outputs). |
 | `song_mixer` | A saved song's mixer: every channel, where its output goes, and its sends with levels in dB. |
 | `song_mix_edit` | Route channels and add sends to existing buses or FX channels in a closed song: see [Editing the song file](#editing-the-song-file). |
 | `song_chords` | A saved song's chord track and key signatures; with `analyze`, the key and chords estimated from its notes: see [The chord track](#the-chord-track). |
@@ -68,6 +69,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_add_send` | Add a send. With `plugin`, Studio One makes a new FX channel with the plug-in and a send to it (a reverb or delay send); this is not reliably undone. With `to`, the send goes to a bus or FX channel that already exists. Scripts cannot add that kind of send, so the song is saved, closed, edited and reopened, as `live_reload_song` does (undo history is lost). |
 | `live_add_instrument_track` | Add an instrument track with a new instance of an instrument by name (Mai Tai, Presence…), or with a Multi Instrument loaded from a preset (`multi_instrument`, from `fx_chains` with `kind: "multi"`). One undo removes both. See [FX chains and Multi Instruments](#fx-chains-and-multi-instruments). |
 | `live_load_sounds` | Load a preset into an instrument track (or copy an Impact kit from another song), changing a silent Presence into a Mai Tai on the way if asked. Saves, closes and reopens the song: see [Loading sounds](#loading-sounds). |
+| `live_enable_outputs` | Turn on an instrument's extra outputs (Impact's 16 stereo and 16 mono) so that each gets its own mixer channel, and send Impact pads to them. Saves, closes and reopens the song: see [Instrument outputs](#instrument-outputs). |
 | `live_open_song` / `live_switch_song` | Open a song by title or `.song` path, or bring forward one that is already open so the live tools work on it. See [Opening, creating and closing songs](#opening-creating-and-closing-songs). |
 | `song_templates` / `live_new_song` | The song templates (yours, then the factory ones), and a new song made from one under a new title, then opened. |
 | `live_close_song` | Close the open song safely: stop, save if it changed, then a deferred close. A song with unsaved changes is refused when `save` is false. |
@@ -264,6 +266,16 @@ Studio One 5.5 has no script call that loads a preset into an instrument: Load P
 - **Impact kits** live in sound sets whose index cannot be read from outside Studio One, so they cannot be browsed. Copy one from a track in another song that has it (`from_song`, `from_track`). By default every pad is put on Impact's first output, the only one a new Impact track has a mixer channel for (`pad_outputs: "keep"` leaves them). `copy_pads` copies a pad to another note, e.g. a tambourine on 48 to 70, where a shaker pattern plays.
 
 A track that is silent may also just be muted; check `live_channels` first. A full kit is louder than an empty Impact was, so check `live_meters` after loading.
+
+### Instrument outputs
+
+An instrument with several outputs, such as Impact with 16 stereo and 16 mono, starts with one mixer channel, for its first output. Studio One's own Activate Output lives in `AudioSynthEditFunctions`, which `root.createFunctions()` does not return to a script, and no command does it (so-9jm.1). So `live_enable_outputs` and `song_enable_outputs` edit the saved `.song` file, the same pass as `live_load_sounds`, and keep the old file as `<song> before-outputs.song.bak`. `song_instrument_outputs` lists the outputs first.
+
+Each output to turn on is a port number from 1, a label (`"Impact St 2"`, `"Impact M 1"`), or `"all"`. An output that is already on is left alone. The edit copies what Studio One 5.5.2 wrote in a song with eight Impact outputs on. In `audiosynthfolder.xml` the output's `flags` gets its lowest bit set (`flags="1"`) and the new channel's UID joins the instrument's `synthChannels`. `audiomixer.xml` gains an `AudioSynthChannel` with `synthPort` (from 0), Mono or Stereo as the port is, labelled with the output's name and routed where the instrument's first channel goes. Each console bank in `mixerconsole.xml` lists the UID after the instrument's own channels. A label another channel already has gets the instrument's name added, as in `Impact St 2 (Impact 2)`, because routes and sends find a channel by its label.
+
+For Impact, `pads` sends the pad on a note to an output that is on, e.g. `{ "note": 36, "output": "Impact St 2" }` for a kick on its own channel. Loading a kit with `live_load_sounds` puts every pad back on output 1 unless `pad_outputs` is `keep`.
+
+This has not yet been run against Studio One. The file shape was checked against songs Studio One wrote, but whether Studio One opens a song with a hand-added channel, and whether Impact's mono outputs are numbered after the 16 stereo ones in a pad's `output`, are still to be confirmed on the Mac.
 
 ### Plug-in presets
 
