@@ -12,8 +12,17 @@ const MAILBOX = 'file:///mb/';
 
 // plugins: [{ name, id, category }] for the plug-in picker (Host:PlugInMenuParam);
 // category "AudioEffect" when not given ("MusicEffect" for Note FX).
-function load({ plugins = [] } = {}) {
+// presets: { [metaKey]: ['Mixing/De-Esser', …] } for Host:PresetParam lists, keyed by
+// the meta info pairs joined with "|"; value 0 is "no preset", as in Studio One.
+function load({ plugins = [], presets = {} } = {}) {
   const files = new Map();
+  const presetParam = () => ({
+    value: 0, max: 0, list: [],
+    setMetaInfo(a) { this.list = (presets[a.pairs.join('|')] || []).map((relativePath) => ({ relativePath })); this.max = this.list.length; },
+    shouldShowFolders() {},
+    selectRelativePath(p) { const i = this.list.findIndex((x) => x.relativePath === p); this.value = i + 1; },
+    getValueAt(i) { return i > 0 ? this.list[i - 1] ?? null : null; },
+  });
   const menu = {
     min: 0, max: -1, value: 0, string: '', list: [],
     setCategory(cat) { this.list = plugins.filter((p) => (p.category || 'AudioEffect') === cat); this.max = this.list.length - 1; },
@@ -21,7 +30,9 @@ function load({ plugins = [] } = {}) {
     getSelectedClass() { return this.list[this.value]?.id ?? null; },
   };
   const Host = {
-    Classes: { createInstance: (n) => (n === 'Host:PlugInMenuParam' ? menu : null) },
+    Classes: { createInstance: (n) => (n === 'Host:PlugInMenuParam' ? menu : n === 'Host:PresetParam' ? presetParam() : null) },
+    Attributes: (pairs) => ({ pairs }),
+    Engine: { TrackFormats: { findEqual: (n) => ({ format: n }) } },
     Url: (u) => ({ url: u }),
     IO: {
       File: (u) => ({ exists: () => files.has(u.url) }),
@@ -662,4 +673,61 @@ test('sharedCopies groups events with the same clip across tracks, or those with
   assert.match(bad.error, /no track named Bass/);
   delete vox.events[0].clip;
   assert.deepEqual(runOn(s, [{ op: 'sharedCopies', track: 'Vox' }])[0].groups, []);
+});
+
+// ---- FX chains and Multi Instruments by preset (so-9jm.3) ----------------------------
+//
+// Studio One's Insert FX script lists FX chains through Host:PresetParam with this
+// meta info and passes the entry to insertDevice; Insert Instrument passes a
+// Multi Instrument entry to MusicPartFunctions.addInstrument.
+const FX_KEY = 'Class:Vendor|PreSonus|Class:Name|FX Chains|Class:Category|FXChain';
+const MULTI_KEY = 'Class:ID|{B9D410AD-E47D-495E-8AEE-10D2B2987CC7}';
+
+test('loadFxChain puts the chain entry itself into the channel\'s inserts; names are matched forgivingly', () => {
+  const t = load({ presets: { [FX_KEY]: ['Mixing/De-Esser', 'Vocals/De-Esser', 'Mixing/Air-Bus', 'Instruments/kora-chain'] } });
+  const s = mixerSong();
+  t.request([
+    { op: 'loadFxChain', channel: 'Vox', chain: 'Mixing/De-Esser' },
+    { op: 'loadFxChain', channel: 'Horns', chain: 'air-bus.multipreset' },
+    { op: 'loadFxChain', channel: 'Vox', chain: 'De-Esser' },
+    { op: 'loadFxChain', channel: 'Vox', chain: 'Nope' },
+    { op: 'loadFxChain', channel: 'Keys', chain: 'Instruments/kora-chain' },
+  ]);
+  t.task.performEdit(s.context);
+  const r = t.result().results;
+  assert.deepEqual(r[0], { op: 'loadFxChain', channel: 'Vox', loaded: 'Mixing/De-Esser' });
+  assert.deepEqual(r[1], { op: 'loadFxChain', channel: 'Horns', loaded: 'Mixing/Air-Bus' });
+  assert.match(r[2].error, /FX chain De-Esser is ambiguous: Mixing\/De-Esser, Vocals\/De-Esser/);
+  assert.match(r[3].error, /Studio One lists no FX chain Nope/);
+  assert.match(r[4].error, /Keys has no inserts/);
+  assert.deepEqual(s.inserted, [['Inserts', 'Vox', { relativePath: 'Mixing/De-Esser' }], ['Inserts', 'Horns', { relativePath: 'Mixing/Air-Bus' }]]);
+});
+
+test('addMultiInstrumentTrack adds a track, a Multi Instrument from the preset, and connects them', () => {
+  const t = load({ presets: { [MULTI_KEY]: ['Split/80s Dream', 'Layer/BigBalladCombi'] } });
+  const added = [];
+  const connected = [];
+  const parts = {
+    addInstrument: (preset) => (added.push(preset), { slot: preset.relativePath }),
+    connectTrackWithInstrument: (track, slot, port) => (connected.push([track.name, slot.slot, port]), 1),
+  };
+  const context = {
+    mainTrackList: { getInsertPosition: () => 3 },
+    functions: {
+      addMediaTrack: (at, name, fmt) => ({ name, at, fmt, channel: { label: name } }),
+      root: { environment: { find: () => null }, createFunctions: (n) => (n === 'MusicPartFunctions' ? parts : null) },
+    },
+  };
+  t.request([
+    { op: 'addMultiInstrumentTrack', preset: 'Split/80s Dream' },
+    { op: 'addMultiInstrumentTrack', preset: 'layer/bigballadcombi', name: 'Pad' },
+    { op: 'addMultiInstrumentTrack', preset: 'Chords/Missing' },
+  ]);
+  t.task.performEdit(context);
+  const r = t.result().results;
+  assert.deepEqual(r[0], { op: 'addMultiInstrumentTrack', track: '80s Dream', preset: 'Split/80s Dream', connected: true, channel: '80s Dream' });
+  assert.deepEqual(r[1], { op: 'addMultiInstrumentTrack', track: 'Pad', preset: 'Layer/BigBalladCombi', connected: true, channel: 'Pad' });
+  assert.match(r[2].error, /Studio One lists no Multi Instrument Chords\/Missing/);
+  assert.deepEqual(added.map((p) => p.relativePath), ['Split/80s Dream', 'Layer/BigBalladCombi']);
+  assert.deepEqual(connected, [['80s Dream', 'Split/80s Dream', -1], ['Pad', 'Layer/BigBalladCombi', -1]]);
 });

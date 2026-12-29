@@ -19,6 +19,7 @@
 //    Inserts folder (undoable), an instrument to the Synths folder (undoable), or
 //    an effect to a channel's Sends folder, which makes an FX channel with it and
 //    a send there (that one did not come off with one undo).
+//    It takes an FX chain preset in place of the class id (Insert FX does so).
 //  - Everything one run of the task does is one undo step.
 //  - A JavaScript error in here (a null member access) pops a modal Scripting
 //    Error dialog even under try/catch, so every lookup is checked.
@@ -186,6 +187,93 @@ function mtoInsertInto(context, op, folderName) {
 
 mtoOps.addPlugin = function (context, op) { return mtoInsertInto(context, op, "Inserts"); };
 mtoOps.addFxSend = function (context, op) { return mtoInsertInto(context, op, "Sends"); };
+
+// ---- FX chains and Multi Instruments by preset -----------------------------
+//
+// Studio One's preset lists are Host:PresetParam objects filtered by meta info.
+// Its own Insert FX and Add Tracks scripts (audioedit.package, trackedit.package
+// on 5.5.2) list FX chains with Class:Vendor PreSonus / Class:Name "FX Chains" /
+// Class:Category FXChain and one plug-in's presets with Class:ID; an entry's
+// relativePath is its path under that list's folder without the extension
+// ("Mixing/De-Esser", "Split/80s Dream"), and value 0 is "no preset". Insert FX
+// passes the entry to DeviceEditFunctions.insertDevice(insertsFolder, preset) to
+// load a chain; Insert Instrument passes a preset to
+// MusicPartFunctions.addInstrument(preset) and connects the track to the slot.
+
+var MTO_MULTI_INSTRUMENT = "{B9D410AD-E47D-495E-8AEE-10D2B2987CC7}";
+var MTO_FX_CHAINS = ["Class:Vendor", "PreSonus", "Class:Name", "FX Chains", "Class:Category", "FXChain"];
+
+// The entry whose relativePath is `path` (case-insensitive, extension and
+// slashes forgiven), or { error }.
+function mtoPreset(metaPairs, path, what) {
+	if (!Host.Classes || !mtoFn(Host.Classes, "createInstance") || !mtoFn(Host, "Attributes")) return { error: "preset lists are not available" };
+	var list = Host.Classes.createInstance("Host:PresetParam");
+	if (!list || !mtoFn(list, "setMetaInfo") || !mtoFn(list, "getValueAt")) return { error: "preset lists are not available" };
+	list.setMetaInfo(Host.Attributes(metaPairs));
+	if (mtoFn(list, "shouldShowFolders")) list.shouldShowFolders(true);
+	var norm = function (s) { return String(s || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").replace(/\.(multipreset|instrument|preset)$/i, "").toLowerCase(); };
+	var want = norm(path), i, p;
+	if (!want) return { error: what + " needs a preset" };
+	if (mtoFn(list, "selectRelativePath")) {
+		list.selectRelativePath(String(path));
+		p = list.value > 0 ? list.getValueAt(list.value) : null;
+		if (p && norm(p.relativePath) === want) return { preset: p, path: String(p.relativePath) };
+	}
+	var ends = [], max = typeof list.max === "number" ? list.max : -1;
+	for (i = 1; i <= max; i++) {
+		p = list.getValueAt(i);
+		if (!p || typeof p.relativePath !== "string") continue;
+		var r = norm(p.relativePath);
+		if (r === want) return { preset: p, path: p.relativePath };
+		if (r.slice(-(want.length + 1)) === "/" + want) ends.push(p);
+	}
+	if (ends.length === 1) return { preset: ends[0], path: String(ends[0].relativePath) };
+	if (ends.length > 1) {
+		var names = [];
+		for (i = 0; i < ends.length; i++) names.push(String(ends[i].relativePath));
+		return { error: what + " " + path + " is ambiguous: " + names.join(", ") };
+	}
+	return { error: "Studio One lists no " + what + " " + path };
+}
+
+// { channel, chain }: an FX chain onto a channel's inserts, after any already there.
+mtoOps.loadFxChain = function (context, op) {
+	var p = mtoPreset(MTO_FX_CHAINS, op.chain, "FX chain");
+	if (p.error) return p;
+	var c = mtoChannel(context, op.channel, "Inserts");
+	if (c.error) return c;
+	var folder = mtoFn(c.channel, "find") ? c.channel.find("Inserts") : null;
+	if (!folder) return { error: op.channel + " has no inserts to load into" };
+	var dev = mtoDeviceFunctions(context);
+	if (!dev) return { error: "insertDevice is not available" };
+	if (!dev.insertDevice(folder, p.preset)) return { error: "Studio One did not load " + p.path };
+	return { channel: op.channel, loaded: p.path };
+};
+
+// { name, preset }: an instrument track playing a new Multi Instrument from a preset.
+mtoOps.addMultiInstrumentTrack = function (context, op) {
+	var f = context.functions;
+	var root = f ? f.root : null;
+	if (!mtoFn(f, "addMediaTrack") || !root) return { error: "addMediaTrack is not available" };
+	var p = mtoPreset(["Class:ID", MTO_MULTI_INSTRUMENT], op.preset, "Multi Instrument");
+	if (p.error) return p;
+	var fmt = Host.Engine && Host.Engine.TrackFormats && mtoFn(Host.Engine.TrackFormats, "findEqual") ? Host.Engine.TrackFormats.findEqual("Instrument") : null;
+	var parts = mtoFn(root, "createFunctions") ? root.createFunctions("MusicPartFunctions") : null;
+	if (!fmt || !mtoFn(parts, "addInstrument") || !mtoFn(parts, "connectTrackWithInstrument")) return { error: "instrument tracks cannot be made here" };
+	var title = String(op.name || p.path.split("/").pop());
+	var tl = context.mainTrackList;
+	var at = tl && mtoFn(tl, "getInsertPosition") ? tl.getInsertPosition() : -1;
+	f.executeImmediately = true;
+	parts.executeImmediately = true;
+	var track = f.addMediaTrack(at, title, fmt);
+	var slot = track ? parts.addInstrument(p.preset) : null;
+	var connected = slot ? parts.connectTrackWithInstrument(track, slot, -1, false) : 0;
+	parts.executeImmediately = false;
+	f.executeImmediately = false;
+	if (!track) return { error: "Studio One did not add the track" };
+	if (!slot) return { error: "the track was added but the Multi Instrument " + p.path + " was not", track: String(track.name) };
+	return { track: String(track.name), preset: p.path, connected: !!connected, channel: track.channel && typeof track.channel.label === "string" ? track.channel.label : null };
+};
 
 // { name, instrument }: an instrument track playing a new instance of the instrument.
 mtoOps.addInstrumentTrack = function (context, op) {
