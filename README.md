@@ -73,6 +73,7 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 | `live_open_song` / `live_switch_song` | Open a song by title or `.song` path, or bring forward one that is already open so the live tools work on it. See [Opening, creating and closing songs](#opening-creating-and-closing-songs). |
 | `song_templates` / `live_new_song` | The song templates (yours, then the factory ones), and a new song made from one under a new title, then opened. |
 | `live_close_song` | Close the open song safely: stop, save if it changed, then a deferred close. A song with unsaved changes is refused when `save` is false. |
+| `song_setup` / `song_setup_edit` / `live_set_song_setup` | Song Setup and meta information: sample rate, bit depth, Start and End markers and song length, timecode settings, title, artist, artist page, genre, year, creator, and the popup, copyrighted and master-with-effects flags. Set any of them except the sample rate. Scripts cannot set these, so the edit goes into the saved song; for the open song, `live_set_song_setup` saves, closes, edits and reopens it like `live_reload_song`. See [Song Setup and meta information](#song-setup-and-meta-information). |
 | `live_reload_song` | Close and reopen the open song safely, optionally routing channels, adding sends to existing buses or FX channels, loading sounds, writing the chord track, editing notes, controllers, patterns and pitch names, and setting or carrying in plug-in states in between: see [Editing the song file](#editing-the-song-file). |
 | `live_io` / `live_set_io` | A song's Audio I/O Setup (Song Setup): each song input and output with the device ports it uses and the device's input and output counts, with warnings for unmapped inputs and ports past the device's count. Map them: copy every mapping from another device the song was used with, map Channel 1..N to device inputs 1..N, set single inputs or outputs, or set the main out pair. Scripts cannot reach this, so both work on the saved song (`Devices/audioiomanager.xml`): for the open song, `live_set_io` saves, closes, edits and reopens it like `live_reload_song`. Either takes `song` for a song on disk. |
 | `live_inserts` / `live_bypass_insert` | Plug-ins on each channel (slot, name, bypassed), and bypass one slot or the whole rack. |
@@ -332,6 +333,18 @@ Studio One's File/Open and File/New Song take no file argument and only open dia
 
 The tests run against a fake bridge. Opening and creating were checked against Studio One 5.5.2 only as far as the reachability survey went (so-ciz.1), not by running these tools.
 
+### Song Setup and meta information
+
+File/Document Setup takes no arguments and always opens the Song Setup dialog. The live `SongSetup` object under `ActiveDocument` holds only the dialog's defaults until the dialog opens (so-ciz.1). So `song_setup_edit` and `live_set_song_setup` take the third route: they edit the saved song, read it back, and for the open song they reopen it.
+
+- **Read** (`song_setup`): the sample rate and the timecode settings come from `timeContext` in `Song/song.xml`, and the bit depth and meta information from `metainfo.xml`. The Start and End markers are given in beats, bar and seconds, and the song length comes from Root `length`. The popup, copyrighted and master-with-effects flags are on the `<Song>` element.
+- **Start and end** move the Marker Track's Start and End markers. Moving End also sets Root `length` and `Media:Length`, which Studio One keeps equal to the End marker's time. The end must come after the start.
+- **Timecode** is written as the song stores it: `frameType`, `frameOffset`, `timeOffset` and `barOffset`. Which `frameType` number stands for which frame rate has not been checked against the dialog. `frameType` is also written to `Media:FrameType`.
+- **Meta information** covers the fields a saved song has been seen to hold: title (`Document:Title`), artist, artist page, genre, year (`Media:*`) and creator (`Document:Creator`). The dialog's other fields (album, composer, songwriter, arranger, copyright, description, keywords, comment) are not written. No saved song here had them filled, so the names they are saved under are not known. `song_setup` lists any other meta attribute a file has under `otherMetadata`.
+- **The sample rate** is refused (see below).
+
+The tests use `test/fixtures/ccprobe.song`, saved by Studio One 5.5.2, and a fake bridge. Nobody has yet checked in Studio One that it loads each edited value.
+
 ### The chord track
 
 `song_read` and `song_chords` read a saved song's chord track (each chord with its bar, beat, seconds and length) and its key signatures. `song_chords` with `analyze` also estimates the key and one chord per bar, or per half bar, from the instrument notes. Drum tracks are left out by name ("Kick", "5 Snare 1", "Hihat"…), or you can name the tracks to use.
@@ -540,7 +553,8 @@ The Professional-only items were never probed on a Professional install, so whet
 | Packed `.audioloop` loops and package-only sound-set loops | An `.audioloop` keeps its audio inside its own container, which would have to be unpacked to a WAV first. A sound-set loop with no file of its own has no path to give. WAV and AIFF loops import. | so-ooa.2 |
 | Audio buffer size | It is stored only in `AudioEngine.settings`, which Studio One rewrites itself while running. There is no live object, so it is set only in Options. | so-ciz.7 |
 | Changing the audio device live | There is no audio-device object for scripts, so the device can only be read from `AudioEngine.settings`. Editing that file with Studio One closed has not been verified. | so-d4c.10 |
-| Changing the song's sample rate | The Song Setup dialog also converts the song's media. Editing the file would leave the media at the old rate. | so-ciz.3 |
+| Changing the song's sample rate | The Song Setup dialog also converts the song's media. Editing the file would leave the media at the old rate, so `song_setup_edit` and `live_set_song_setup` refuse it. Everything else in Song Setup goes through them. | so-ciz.3 |
+| Song Setup meta fields other than title, artist, artist page, genre, year and creator | No saved song here has album, composer, songwriter, arranger, copyright, description, keywords or comment filled in, so the attribute names they are saved under are unknown. They need a saved sample song. | so-ciz.3 |
 | Control Link and MIDI learn, unattended | Assign Current Parameter binds the last control a person moved. The format of a mapping in `surfacemanager.xml` needs a saved sample song. | so-ciz.7 |
 | New Song through Studio One | File/New Song takes no arguments and opens its dialog. `live_new_song` copies a template's zipped song and opens it instead. | so-ciz.2 |
 | Switching between open songs | DocumentManager has no document list and no setter. `live_switch_song` reopens the song's path, which brings it forward. | so-ciz.2 |

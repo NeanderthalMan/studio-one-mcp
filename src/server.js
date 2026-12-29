@@ -31,6 +31,7 @@ import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
 import { fileImportAudio, liveImportAudio } from './audioimport.js';
 import { importMidi, exportMidi } from './midifile.js';
 import { openSong, newSong, closeActiveSong, listTemplates } from './songfiles.js';
+import { songSetup, songSetupEdit, fileSongSetupEdit } from './songsetup.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
 import { tempo } from './tempo.js';
 import { trackEdit, addBus, trackTask, addInstrumentTrack, addPlugin, addFxSend, createPart, addNotes } from './tracks.js';
@@ -1316,6 +1317,67 @@ server.tool(
   'Close the song open in Studio One safely: refuses while recording, stops the transport, saves it when it has changes (save: true, the default), then closes it through the bridge (deferred: File/Close run from a script crashed Studio One) and waits until it has gone. With save: false a song with unsaved changes is refused, not closed, because Studio One would stop on its "Save changes?" dialog. Returns the closed song and the song active afterwards, if another is open.',
   { save: z.boolean().optional().describe('Save changes before closing (default true)') },
   guard(({ save = true }) => closeActiveSong(call, { save })),
+);
+
+// ---- Song Setup and metadata (so-ciz.3) --------------------------------------------
+// File/Document Setup always opens its dialog and the live SongSetup object holds
+// only the dialog's defaults (so-ciz.1), so these read and write the saved song.
+
+const SETUP_EDIT = {
+  bitDepth: z.number().int().optional().describe('Recording resolution in bits: 16, 24, 32 or 64 (Song Setup > General > Resolution)'),
+  start: TIME.optional().describe('Move the Start marker here: seconds (number) or a bar position like "2"'),
+  end: TIME.optional().describe('Move the End marker here, which also sets the song length'),
+  timecode: z
+    .object({
+      frameType: z.number().int().optional().describe('Timecode frame rate as the song stores it (song_setup shows the current number; which number is which frame rate is not confirmed)'),
+      frameOffset: z.number().int().optional().describe('Timecode frame offset, as stored'),
+      timeOffset: z.number().optional().describe('Timecode offset of the song start, as stored (assumed seconds)'),
+      barOffset: z.number().int().optional().describe('Bar offset of the ruler, as stored'),
+    })
+    .optional(),
+  metadata: z
+    .object({
+      title: z.string().optional(),
+      artist: z.string().optional(),
+      artistPage: z.string().optional(),
+      genre: z.string().optional(),
+      year: z.string().optional(),
+      creator: z.string().optional(),
+    })
+    .optional()
+    .describe('Meta information fields to set. Album, composer, copyright and the rest are not written, because the names they are saved under are not known'),
+  popup: z.boolean().optional().describe("The song file's `popup` flag, as stored"),
+  copyrighted: z.boolean().optional().describe("The song file's `copyrighted` flag"),
+  masterWithEffects: z.boolean().optional().describe("The song file's `masterWithEffects` flag"),
+  sampleRate: z.number().optional().describe("Refused: changing it converts the song's audio, which only Song Setup can do"),
+};
+const SETUP_HELP =
+  "Changes Song Setup: the recording resolution (bit depth), the Start and End markers (End also sets the song length), the timecode settings, the meta information (title, artist, artist page, genre, year, creator) and the popup, copyrighted and master-with-effects flags. The sample rate is refused, because Song Setup converts the song's audio when it changes. Studio One's scripts cannot set any of this (File/Document Setup always opens its dialog), so this edits the saved song and reads it back before saving. Returns what changed and the setup afterwards. ";
+
+server.tool(
+  'song_setup',
+  "A saved song's Song Setup and meta information: sample rate, bit depth, the Start and End markers (beats, bar, seconds) and song length, the timecode settings as stored (frameType, frameOffset, timeOffset, barOffset), title, artist, artist page, genre, year, creator, the popup, copyrighted and master-with-effects flags, and any other meta attributes the file has. Without `song`, the last save of the song open in Studio One.",
+  { song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One') },
+  guard(async ({ song }) => songSetup(song ? resolveSong(song).path : await openSongPath())),
+);
+
+server.tool(
+  'song_setup_edit',
+  SETUP_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_set_song_setup; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-setup.song.bak".',
+  { song: z.string().describe('Song title or .song path'), ...SETUP_EDIT },
+  guard(({ song, ...edit }) => fileSongSetupEdit(resolveSong(song).path, edit)),
+);
+
+server.tool(
+  'live_set_song_setup',
+  SETUP_HELP + 'For the song open in Studio One: checks the edit against the saved file, then stops the transport, saves, closes the song, writes the setup and reopens it, as live_reload_song does (about 10-30 s; undo history is lost; the old file is kept as "<song> before-setup.song.bak"). With `song` naming a song that is not open, it edits that file on disk like song_setup_edit.',
+  { song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'), ...SETUP_EDIT },
+  guard(async ({ song, ...edit }) => {
+    const target = await ioTarget(song);
+    if (!target.open) return fileSongSetupEdit(target.path, edit);
+    songSetupEdit(readFileSync(target.path), edit, { path: target.path }); // refuse a bad request before anything is saved or closed
+    return liveEditSong(call, (buf) => songSetupEdit(buf, edit, { path: target.path }), { backupAs: 'setup' });
+  }),
 );
 
 // ---- Song Setup audio I/O (so-2cc8q) ----------------------------------------------

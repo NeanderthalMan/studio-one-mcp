@@ -78,9 +78,9 @@ test('exposes the song and live tools', async () => {
     'live_add_bus', 'live_add_instrument_track', 'live_add_marker', 'live_add_notes', 'live_add_plugin', 'live_add_send', 'live_add_track', 'live_arranger', 'live_bounce', 'live_bypass_insert', 'live_changes', 'live_channel_preset', 'live_channels', 'live_close_song', 'live_command', 'live_create_part', 'live_delete_marker',
     'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_edit_pitch_names', 'live_enable_outputs', 'live_eval', 'live_events', 'live_fades', 'live_fat_channel', 'live_import_audio', 'live_import_midi', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_pitch_names', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
     'live_redo', 'live_reload_song', 'live_remove_note_fx', 'live_rename_marker', 'live_run_macro', 'live_save', 'live_select_events', 'live_select_track', 'live_sends', 'live_set_automation',
-    'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_switch_song', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
+    'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_song_setup', 'live_set_transport', 'live_song', 'live_status', 'live_switch_song', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
     'live_tracks', 'live_transport', 'live_undo', 'live_write_automation',
-    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_export_midi', 'song_enable_outputs', 'song_history','song_import_audio', 'song_instrument_outputs', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_note_edit', 'song_part_notes', 'song_pattern_edit', 'song_patterns', 'song_pitch_name_edit', 'song_pitch_names', 'song_plugin_state', 'song_plugin_state_edit', 'song_plugin_transplant', 'song_read', 'song_templates',
+    'song_chord_edit', 'song_chords', 'song_controller_edit', 'song_controllers', 'song_diff', 'song_envelope_edit', 'song_envelopes', 'song_export_midi', 'song_enable_outputs', 'song_history','song_import_audio', 'song_instrument_outputs', 'song_instruments', 'song_list', 'song_load_sounds', 'song_mix_edit', 'song_mixer', 'song_note_edit', 'song_part_notes', 'song_pattern_edit', 'song_patterns', 'song_pitch_name_edit', 'song_pitch_names', 'song_plugin_state', 'song_plugin_state_edit', 'song_plugin_transplant', 'song_read', 'song_setup', 'song_setup_edit', 'song_templates',
     'pitch_name_sets',
   ].sort());
 });
@@ -112,6 +112,33 @@ test('song_instrument_outputs and song_enable_outputs give an Impact output its 
   const bad = await call('song_enable_outputs', { song: path, outputs: [{ track: 'Drums', outputs: ['Impact St 9'] }] });
   assert.equal(bad.isError, true);
   assert.match(bad.text, /no output "Impact St 9". Its outputs: 1 Impact St 1, 2 Impact St 2, 3 Impact M 1/);
+});
+
+test('song_setup reads Song Setup and meta information; song_setup_edit and live_set_song_setup write them (so-ciz.3)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 's1setup-'));
+  const path = join(dir, 'Probe.song');
+  copyFileSync(fileURLToPath(new URL('./fixtures/ccprobe.song', import.meta.url)), path);
+
+  const r = await call('song_setup', { song: path });
+  assert.equal(r.isError, false, r.text);
+  assert.deepEqual([r.data.sampleRate, r.data.bitDepth, r.data.end.seconds, r.data.metadata.title, r.data.masterWithEffects], [44100, 24, 300, 'ccprobe', true]);
+  assert.equal(r.data.timecode.frameType, 1);
+
+  const e = await call('song_setup_edit', { song: path, bitDepth: 32, end: '9', metadata: { genre: 'Ambient', year: '2027' }, timecode: { timeOffset: 3600 } });
+  assert.equal(e.isError, false, e.text);
+  assert.match(e.data.backup, /Probe before-setup\.song\.bak$/);
+  assert.deepEqual(e.data.changed, ['bitDepth', 'metadata.genre', 'metadata.year', 'timecode.timeOffset', 'end']);
+  const after = await call('song_setup', { song: path });
+  assert.deepEqual([after.data.bitDepth, after.data.end.bar, after.data.lengthSeconds, after.data.metadata.genre, after.data.timecode.timeOffset], [32, 9, 16, 'Ambient', 3600]);
+
+  // Not the song open in Studio One (no bridge here): the file is edited on disk.
+  const live = await call('live_set_song_setup', { song: path, popup: true });
+  assert.equal(live.isError, false, live.text);
+  assert.equal((await call('song_setup', { song: path })).data.popup, true);
+
+  const sr = await call('song_setup_edit', { song: path, sampleRate: 48000 });
+  assert.equal(sr.isError, true);
+  assert.match(sr.text, /sample rate cannot be changed here/);
 });
 
 test('live_io on a saved song with no audio device says so', async () => {

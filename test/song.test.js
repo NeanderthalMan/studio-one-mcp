@@ -8,6 +8,8 @@ import { readSong, summarizeSong } from '../src/song.js';
 import { audioFileInfo, importAudio, fileImportAudio, liveImportAudio } from '../src/audioimport.js';
 import { fixture, writeWav, writeAiff } from './helpers/fixtures.js';
 import { fakeStudioOne } from './helpers/studioone.js';
+import { readSongSetup, songSetup, songSetupEdit, fileSongSetupEdit } from '../src/songsetup.js';
+import { liveEditSong } from '../src/reload.js';
 
 test('tempo, time signature and metadata', () => {
   const s = readSong(fixture());
@@ -246,4 +248,95 @@ test('liveImportAudio adds and names a missing track live, then writes the event
   const before = ops.length;
   await assert.rejects(liveImportAudio(call, path, { file: wav, track: 'Bass' }, s1.opts), /no track named Bass/);
   assert.deepEqual(ops.slice(before), ['tracks']);
+});
+
+// ---- Song Setup and meta information (so-ciz.3) -------------------------------------
+
+const ccprobe = () => readFileSync(new URL('./fixtures/ccprobe.song', import.meta.url));
+
+test('readSongSetup reads Song Setup and meta information from a song Studio One saved', () => {
+  const s = readSongSetup(ccprobe());
+  assert.equal(s.sampleRate, 44100);
+  assert.equal(s.bitDepth, 24);
+  assert.deepEqual(s.start, { beats: 0, bar: 1, beat: 1, seconds: 0 });
+  assert.deepEqual(s.end, { beats: 600, bar: 151, beat: 1, seconds: 300 });
+  assert.equal(s.lengthSeconds, 300);
+  assert.deepEqual(s.timecode, { frameType: 1, frameOffset: 0, timeOffset: 0, barOffset: 0 });
+  assert.deepEqual(s.metadata, { title: 'ccprobe', artist: 'Adam Morgan', artistPage: '', genre: '', year: '2026', creator: 'Adam Morgan' });
+  assert.deepEqual([s.popup, s.copyrighted, s.masterWithEffects], [false, false, true]);
+  assert.deepEqual(s.otherMetadata, { 'Media:Artwork': 'artwork.png' });
+});
+
+test('songSetupEdit writes each setting, reads it back, and keeps every other byte', () => {
+  const buf = ccprobe();
+  const r = songSetupEdit(buf, {
+    bitDepth: 32,
+    start: '2',
+    end: '9',
+    timecode: { frameType: 3, timeOffset: 3600, barOffset: 1 },
+    metadata: { title: 'Renamed', genre: 'Ambient & "Drone"' },
+    copyrighted: true,
+    masterWithEffects: false,
+  });
+  assert.deepEqual(r.changed, ['bitDepth', 'metadata.title', 'metadata.genre', 'copyrighted', 'masterWithEffects', 'timecode.frameType', 'timecode.timeOffset', 'timecode.barOffset', 'start', 'end']);
+  const s = readSongSetup(r.buffer);
+  assert.equal(s.bitDepth, 32);
+  assert.deepEqual([s.start.bar, s.start.seconds, s.end.bar, s.end.seconds, s.lengthSeconds], [2, 2, 9, 16, 16]);
+  assert.deepEqual(s.timecode, { frameType: 3, frameOffset: 0, timeOffset: 3600, barOffset: 1 });
+  assert.deepEqual([s.metadata.title, s.metadata.genre, s.metadata.artist], ['Renamed', 'Ambient & "Drone"', 'Adam Morgan']);
+  assert.deepEqual([s.popup, s.copyrighted, s.masterWithEffects], [false, true, false]);
+  assert.equal(s.sampleRate, 44100);
+
+  const before = unzipSync(new Uint8Array(buf));
+  const after = unzipSync(new Uint8Array(r.buffer));
+  for (const name of Object.keys(before)) {
+    if (name === 'metainfo.xml' || name === 'Song/song.xml') continue;
+    assert.deepEqual(after[name], before[name], `${name} is unchanged`);
+  }
+  const meta = strFromU8(after['metainfo.xml']);
+  assert.match(meta, /<Attribute id="Media:Genre" value="Ambient &amp; &quot;Drone&quot;"\/>/);
+  assert.match(meta, /<Attribute id="Media:Length" value="16"\/>/);
+  assert.match(meta, /<Attribute id="Media:FrameType" value="3"\/>/);
+  const song = strFromU8(after['Song/song.xml']);
+  assert.match(song, /<MarkerEvent markerType="2" timeFormat="2" name="Start" start="4"\/>/);
+  assert.match(song, /<MarkerEvent markerType="3" start="32" timeFormat="2" name="End"\/>/);
+  assert.match(song, /<Attributes x:id="Root"[^>]* length="16">/);
+  // Only the edited start tags changed in song.xml.
+  const strip = (x) => x.replace(/<Song [^>]*>/, '').replace(/<Attributes x:id="(Root|timeContext)"[^>]*>/g, '').replace(/<MarkerEvent [^>]*>/g, '');
+  assert.equal(strip(song), strip(strFromU8(before['Song/song.xml'])));
+});
+
+test('songSetupEdit adds attributes a song lacks, and refuses what it cannot do', () => {
+  const path = fixture();
+  const buf = readFileSync(path);
+  const r = songSetupEdit(buf, { bitDepth: 24, metadata: { artist: 'Someone' }, popup: true, timecode: { frameType: 2 } }, { path });
+  const s = readSongSetup(r.buffer, { path });
+  assert.deepEqual([s.bitDepth, s.metadata.artist, s.popup, s.timecode.frameType], [24, 'Someone', true, 2]);
+
+  assert.throws(() => songSetupEdit(buf, { sampleRate: 48000 }, { path }), /sample rate cannot be changed here/);
+  assert.throws(() => songSetupEdit(buf, { bitDepth: 20 }, { path }), /bitDepth is one of 16, 24, 32, 64/);
+  assert.throws(() => songSetupEdit(buf, { metadata: { album: 'x' } }, { path }), /metadata takes title, artist/);
+  assert.throws(() => songSetupEdit(buf, { metadata: { title: ' ' } }, { path }), /title cannot be empty/);
+  assert.throws(() => songSetupEdit(buf, { timecode: { barOffset: 1.5 } }, { path }), /whole number/);
+  assert.throws(() => songSetupEdit(buf, { end: '9' }, { path }), /no End marker/);
+  assert.throws(() => songSetupEdit(buf, {}, { path }), /nothing to change/);
+  assert.throws(() => songSetupEdit(ccprobe(), { start: '10', end: '9' }), /must be after the start/);
+  assert.throws(() => songSetupEdit(ccprobe(), { start: 400 }), /must be after the start/);
+});
+
+test('fileSongSetupEdit keeps a backup; the live edit runs inside the reload pass', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 's1setup-'));
+  const path = join(dir, 'Probe.song');
+  writeFileSync(path, ccprobe());
+  const r = fileSongSetupEdit(path, { metadata: { year: '2027' } });
+  assert.match(r.backup, /Probe before-setup\.song\.bak$/);
+  assert.equal(songSetup(path).metadata.year, '2027');
+  assert.equal(songSetup(r.backup).metadata.year, '2026');
+
+  const s1 = fakeStudioOne(path);
+  const live = await liveEditSong(s1.call, (b) => songSetupEdit(b, { end: '5' }, { path }), { backupAs: 'setup', ...s1.opts });
+  assert.equal(live.reopened, true);
+  assert.deepEqual(live.changed, ['end']);
+  assert.equal(songSetup(path).end.bar, 5);
+  assert.ok(s1.log.indexOf('closeSong') < s1.log.findIndex((l) => l.startsWith('reopen')));
 });
