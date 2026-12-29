@@ -8,6 +8,7 @@ import { zipSync, unzipSync, strToU8 } from 'fflate';
 import { fakeStudioOne } from './helpers/studioone.js';
 import {
   songInstruments, loadSounds, fileLoadSounds, liveLoadSounds, listPresets, resolvePreset, readArchive, writeArchive, KNOWN_INSTRUMENTS,
+  songOutputs, enableOutputs, fileEnableOutputs, liveEnableOutputs,
 } from '../src/instruments.js';
 
 const BOM = '﻿';
@@ -30,7 +31,7 @@ function inst(slot, n, { cls, className, deviceName, sub, outputs, input, uid, p
 			            subCategory="${sub}"/>
 			<Attributes x:id="IO">
 				<List x:id="audioOutputs">
-${outputs.map((o, i) => `					<PortDescription ${i ? '' : 'flags="3" '}subType="3" label="${o}"/>`).join('\n')}
+${outputs.map((o, i) => `					<PortDescription ${i ? '' : 'flags="3" '}subType="${/ M \d+$/.test(o) ? 1 : 3}" label="${o}"/>`).join('\n')}
 				</List>
 				<List x:id="musicInputs">
 					<PortDescription flags="3" label="${input}"/>
@@ -292,6 +293,152 @@ test('liveLoadSounds: a bad request, an old bridge, or a song that will not clos
   const stuck = fakeStudioOne(path, { closes: false });
   await assert.rejects(liveLoadSounds(stuck.call, [{ track: 'Keys', preset: 'Mai Rhodorgan' }], { roots, ...stuck.opts, closeTimeoutMs: 5000 }), /did not close "Tune".*Nothing was written/);
   assert.deepEqual(readFileSync(path), original);
+});
+
+// ---- extra outputs (so-9jm.4) ----
+
+// The mixer and console of song(): one channel per instrument, as a fresh
+// track has, shaped as Studio One 5.5.2 writes them.
+const synthChannel = (n, label, port = 0) => `			<AudioSynthChannel gain="0.5" pan="0.5" name="Channel0${n}" label="${label}" mute="0" solo="0" soloSafe="0"
+			                   color="FF00AA00" synthPort="${port}">
+				<SpeakerSetup x:id="speakerType" type="Stereo"/>
+				<UID x:id="uniqueID" uid="{SYNTHCH-${n}}"/>
+				<Connection x:id="destination" objectID="{BUS-1}/Input" friendlyName="Drum Bus"/>
+				<Attributes x:id="Automation" mode="0"/>
+			</AudioSynthChannel>`;
+function songWithMixer(opts) {
+  const mixer = `${BOM}<?xml version="1.0" encoding="UTF-8"?>
+<AudioMixer>
+	<Attributes x:id="Channels">
+		<ChannelGroup name="AudioTrack" flags="1">
+			<AudioTrackChannel gain="1" pan="0.5" name="Channel01" label="Impact St 3" mute="0">
+				<UID x:id="uniqueID" uid="{AUDIO-1}"/>
+			</AudioTrackChannel>
+		</ChannelGroup>
+		<ChannelGroup name="AudioSynth" flags="1">
+${synthChannel(1, 'Drums')}
+${synthChannel(2, 'Bass')}
+${synthChannel(3, 'Keys')}
+		</ChannelGroup>
+	</Attributes>
+</AudioMixer>`;
+  const bank = (id) => `		<ChannelShowHidePreset x:id="${id}" name="" version="1">
+			<List x:id="visible">
+				<UID uid="{AUDIO-1}"/>
+				<UID uid="{SYNTHCH-1}"/>
+				<UID uid="{SYNTHCH-2}"/>
+			</List>
+		</ChannelShowHidePreset>`;
+  const console_ = `${BOM}<?xml version="1.0" encoding="UTF-8"?>
+<MixerConsole>
+	<Attributes x:id="channelBanks" remoteEdit="0">
+${bank('ScreenBank')}
+${bank('RemoteBank')}
+	</Attributes>
+</MixerConsole>`;
+  return writeArchive([
+    ...readArchive(song(opts)),
+    { name: 'Devices/audiomixer.xml', data: strToU8(mixer), method: 8 },
+    { name: 'Devices/mixerconsole.xml', data: strToU8(console_), method: 8 },
+  ]);
+}
+
+test('songOutputs: each output of each instrument, and the channel it feeds', () => {
+  const all = songOutputs(songWithMixer());
+  assert.deepEqual(all.map((t) => t.track), ['Drums', 'Bass', 'Keys']); // the external track has no instrument
+  assert.equal(all[0].outputs.length, 32);
+  assert.deepEqual(all[0].outputs[0], { port: 1, label: 'Impact St 1', stereo: true, enabled: true, channel: 'Drums' });
+  assert.deepEqual(all[0].outputs[1], { port: 2, label: 'Impact St 2', stereo: true, enabled: false, channel: null });
+  assert.deepEqual(songOutputs(songWithMixer(), 'bass'), [{ track: 'Bass', instrument: 'Mai Tai', outputs: [{ port: 1, label: 'Out 1', stereo: true, enabled: true, channel: 'Bass' }] }]);
+});
+
+test('enableOutputs: a mixer channel per output, the port flagged, the UID in synthChannels and in each console bank', () => {
+  const before = songWithMixer();
+  const { buffer, outputs } = enableOutputs(before, [{ track: 'Drums', outputs: [2, 'impact m 1', 'Impact St 3'] }]);
+  assert.deepEqual(outputs[0].enabled, [
+    { port: 2, output: 'Impact St 2', channel: 'Impact St 2' },
+    { port: 3, output: 'Impact St 3', channel: 'Impact St 3 (Impact)' }, // an audio track already has that label
+    { port: 17, output: 'Impact M 1', channel: 'Impact M 1' },
+  ]);
+  assert.deepEqual(outputs[0].outputs.map((o) => o.port), [1, 2, 3, 17]);
+
+  const mx = text(buffer, 'Devices/audiomixer.xml');
+  const made = [...mx.matchAll(/<AudioSynthChannel\b[\s\S]*?<\/AudioSynthChannel>/g)].map((m) => m[0]);
+  assert.equal(made.length, 6);
+  // Straight after the instrument's own channel, numbered after the last one, routed where it goes.
+  assert.match(made[1], /^<AudioSynthChannel gain="1" pan="0.5" name="Channel04" label="Impact St 2" mute="0" solo="0" soloSafe="0" color="FF00AA00" synthPort="1">\n\t\t\t\t<SpeakerSetup x:id="speakerType" type="Stereo"\/>/);
+  assert.match(made[1], /<Connection x:id="destination" objectID="\{BUS-1\}\/Input" friendlyName="Drum Bus"\/>/);
+  assert.match(made[3], /name="Channel06" label="Impact M 1"[^>]*synthPort="16"[\s\S]*type="Mono"/);
+  assert.match(made[4], /label="Bass"/);
+  const uids = made.slice(1, 4).map((c) => c.match(/uniqueID" uid="(\{[0-9A-F-]{36}\})"/)[1]);
+  assert.equal(new Set(uids).size, 3);
+
+  const sf = text(buffer, 'Devices/audiosynthfolder.xml');
+  const block = sf.match(/<Attributes name="Inst01">[\s\S]*?\n\t<\/Attributes>/)[0];
+  assert.deepEqual([...block.matchAll(/<PortDescription ([^>]*)label="Impact (?:St|M) \d+"/g)].map((m) => m[1]).slice(0, 4), ['flags="3" subType="3" ', 'flags="1" subType="3" ', 'flags="1" subType="3" ', 'subType="3" ']);
+  assert.match(block, /<PortDescription flags="1" subType="1" label="Impact M 1"\/>/);
+  assert.equal(block.match(/<List x:id="synthChannels">[\s\S]*?<\/List>/)[0], `<List x:id="synthChannels">\n\t\t\t<UID uid="{SYNTHCH-1}"/>\n${uids.map((u) => `\t\t\t<UID uid="${u}"/>`).join('\n')}\n\t\t</List>`);
+  // The other instruments are untouched.
+  assert.equal(sf.replace(block, ''), text(before, 'Devices/audiosynthfolder.xml').replace(/<Attributes name="Inst01">[\s\S]*?\n\t<\/Attributes>/, ''));
+
+  const con = text(buffer, 'Devices/mixerconsole.xml');
+  for (const bank of con.match(/<List x:id="visible">[\s\S]*?<\/List>/g)) {
+    assert.deepEqual([...bank.matchAll(/uid="([^"]+)"/g)].map((m) => m[1]), ['{AUDIO-1}', '{SYNTHCH-1}', ...uids, '{SYNTHCH-2}']);
+  }
+  assert.ok(con.startsWith(BOM) && mx.startsWith(BOM));
+  for (const e of readArchive(before)) if (!/audiosynthfolder|audiomixer|mixerconsole/.test(e.name)) assert.deepEqual(Buffer.from(entry(buffer, e.name).data), Buffer.from(e.data), e.name);
+
+  // Read back, and asking again for one that is on adds nothing.
+  assert.deepEqual(songOutputs(buffer, 'Drums')[0].outputs.filter((o) => o.enabled).map((o) => o.channel), ['Drums', 'Impact St 2', 'Impact St 3 (Impact)', 'Impact M 1']);
+  const again = enableOutputs(buffer, [{ track: 'Drums', outputs: [2] }]);
+  assert.deepEqual(again.outputs[0].enabled, []);
+  assert.deepEqual(again.outputs[0].alreadyOn, ['Impact St 2']);
+  assert.equal(text(again.buffer, 'Devices/audiomixer.xml'), mx);
+});
+
+test('enableOutputs "all", and Impact pads routed onto the new outputs', () => {
+  const { buffer, outputs } = enableOutputs(songWithMixer({ drumsKit: true }), [{ track: 'Drums', outputs: [2], pads: [{ note: 36, output: 'Impact St 2' }, { note: 48, output: 1 }] }]);
+  assert.deepEqual(outputs[0].padsRouted, [{ note: 36, output: 'Impact St 2' }, { note: 48, output: 'Impact St 1' }]);
+  const kit = text(buffer, 'Presets/Synths/1 - Impact.fxpreset');
+  assert.match(kit, /triggerKey1="36" triggerKey2="-1" output="1"[\s\S]*?<Zone [^>]*lowKey="36"[^>]*output="1"/);
+  assert.match(kit, /triggerKey1="48" triggerKey2="-1" output="0"[\s\S]*?<Zone [^>]*lowKey="48"[^>]*output="0"/);
+  assert.ok(kit.startsWith(BOM));
+
+  const every = enableOutputs(songWithMixer(), [{ track: 'Drums', outputs: 'all' }]).outputs[0];
+  assert.equal(every.enabled.length, 31);
+  assert.equal(every.enabled.at(-1).channel, 'Impact M 16');
+});
+
+test('enableOutputs refuses an output the instrument lacks, a pad on an output that is off, and pads on a non-Impact', () => {
+  assert.throws(() => enableOutputs(songWithMixer(), [{ track: 'Bass', outputs: ['Out 2'] }]), /"Bass": its instrument has no output "Out 2". Its outputs: 1 Out 1/);
+  assert.throws(() => enableOutputs(songWithMixer(), [{ track: 'Drums', outputs: [33] }]), /no output "33"/);
+  assert.throws(() => enableOutputs(songWithMixer({ drumsKit: true }), [{ track: 'Drums', outputs: [2], pads: [{ note: 36, output: 3 }] }]), /output 3 \(Impact St 3\) is not on/);
+  assert.throws(() => enableOutputs(songWithMixer({ drumsKit: true }), [{ track: 'Drums', outputs: [2], pads: [{ note: 99, output: 2 }] }]), /No pad on note 99/);
+  assert.throws(() => enableOutputs(songWithMixer(), [{ track: 'Bass', outputs: [1], pads: [{ note: 36, output: 1 }] }]), /pads is for Impact; "Bass" plays Mai Tai/);
+  assert.throws(() => enableOutputs(song(), [{ track: 'Drums', outputs: [2] }]), /no mixer channel/);
+});
+
+test('fileEnableOutputs and liveEnableOutputs write the song and keep a before-outputs backup', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 's1out-'));
+  const path = join(dir, 'Tune.song');
+  const original = songWithMixer();
+  writeFileSync(path, original);
+  const r = fileEnableOutputs(path, [{ track: 'Drums', outputs: [2] }]);
+  assert.equal(r.backup, join(dir, 'Tune before-outputs.song.bak'));
+  assert.deepEqual(readFileSync(r.backup), original);
+  assert.equal(songOutputs(readFileSync(path), 'Drums')[0].outputs[1].enabled, true);
+
+  const s1 = fakeStudioOne(path);
+  const live = await liveEnableOutputs(s1.call, [{ track: 'Drums', outputs: ['Impact St 4'] }], s1.opts);
+  assert.deepEqual(s1.log, ['song', 'command Transport/Stop', 'command File/Save?', 'save', 'closeSong', 'reopen true', 'song']);
+  assert.equal(live.reopened, true);
+  assert.match(live.backup, /Tune before-outputs 2\.song\.bak$/);
+  assert.deepEqual(live.outputs[0].enabled, [{ port: 4, output: 'Impact St 4', channel: 'Impact St 4' }]);
+  assert.equal(songOutputs(readFileSync(path), 'Drums')[0].outputs.filter((o) => o.enabled).length, 3);
+
+  const bad = fakeStudioOne(path);
+  await assert.rejects(liveEnableOutputs(bad.call, [{ track: 'Bass', outputs: [2] }], bad.opts), /no output "2"/);
+  assert.ok(!bad.log.includes('closeSong'));
 });
 
 test('readArchive / writeArchive round trip keeps order and stored entries', () => {

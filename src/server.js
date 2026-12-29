@@ -17,7 +17,7 @@ import { midiPort } from './midi.js';
 import { pluginParamNames } from './plugins.js';
 import { notePlugins, addNoteFx, noteFxParams, removeNoteFx, noteFxBridge } from './notefx.js';
 import { instrumentParams, setInstrumentParam } from './instrumentparams.js';
-import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets, loadSounds } from './instruments.js';
+import { songInstruments, fileLoadSounds, liveLoadSounds, listPresets, loadSounds, songOutputs, fileEnableOutputs, liveEnableOutputs } from './instruments.js';
 import { songMixer, mixEdit, fileMixEdit, liveAddSendTo } from './mixfile.js';
 import { songChords, chordEdit, fileChordEdit, QUALITIES } from './chordfile.js';
 import { songControllers, controllerEdit, fileControllerEdit } from './controllers.js';
@@ -606,6 +606,43 @@ server.tool(
   SOUNDS_HELP + 'For the song open in Studio One, which has no way to load a preset without a dialog: this stops the transport, SAVES the song, closes it, writes the sounds into the file (keeping the old one as "<song> before-sounds.song.bak"), and opens it again (about 10-30 s). Undo history is lost. Everything is checked before the song is closed. Afterwards play it and check live_meters: a full kit is louder than an empty one.',
   { sounds: SOUNDS },
   guard(({ sounds }) => liveLoadSounds(call, sounds, { resolveSongPath: (s) => resolveSong(s).path })),
+);
+
+const PORT = z.union([z.number().int().min(1), z.string()]);
+const OUTPUTS = z
+  .array(
+    z.object({
+      track: z.string().describe('Instrument track name'),
+      outputs: z.union([z.literal('all'), z.array(PORT).min(1)]).describe('Outputs to turn on: port numbers from 1 or labels as song_instrument_outputs lists them ("Impact St 2", "Impact M 1"), or "all". One already on is left as it is.'),
+      pads: z
+        .array(z.object({ note: z.number().int().min(0).max(127).describe('MIDI note of the pad (36 is C1)'), output: PORT.describe('An output that is on, or turned on by this request') }))
+        .optional()
+        .describe('Impact only: send the pad on each note to an output, e.g. the kick to its own channel'),
+    }),
+  )
+  .min(1);
+const OUTPUTS_HELP =
+  "Turn on an instrument's extra outputs (Impact has 16 stereo and 16 mono; most instruments have one), so that each gets its own mixer channel, labelled with the output's name and routed where the instrument's first channel goes. For Impact, pads routes pads onto them; live_load_sounds and song_load_sounds put every pad back on output 1 unless pad_outputs is keep. Studio One's scripts cannot turn outputs on, so this edits the song file. ";
+
+server.tool(
+  'song_instrument_outputs',
+  "Every output of each instrument track's instrument in a saved song (or one track): port number, label, mono or stereo, whether it is on and the mixer channel it feeds. Reflects the last save.",
+  { song: z.string().describe('Song title or .song path'), track: z.string().optional().describe('One instrument track') },
+  guard(({ song, track }) => songOutputs(readFileSync(resolveSong(song).path), track)),
+);
+
+server.tool(
+  'song_enable_outputs',
+  OUTPUTS_HELP + 'Edits a song file that is NOT open in Studio One (for the open song use live_enable_outputs; Studio One would overwrite this on its next save). The old file is kept next to it as "<song> before-outputs.song.bak".',
+  { song: z.string().describe('Song title or .song path'), outputs: OUTPUTS },
+  guard(({ song, outputs }) => fileEnableOutputs(resolveSong(song).path, outputs)),
+);
+
+server.tool(
+  'live_enable_outputs',
+  OUTPUTS_HELP + 'For the song open in Studio One: this stops the transport, SAVES the song, closes it, writes the outputs into the file (keeping the old one as "<song> before-outputs.song.bak"), and opens it again (about 10-30 s). Undo history is lost. Everything is checked before the song is closed.',
+  { outputs: OUTPUTS },
+  guard(({ outputs }) => liveEnableOutputs(call, outputs)),
 );
 
 const ROUTES = z

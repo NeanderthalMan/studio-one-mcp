@@ -18,6 +18,7 @@
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, copyFileSync } from 'node:fs';
 import { join, basename, dirname, relative, sep } from 'node:path';
 import { unzipSync, zipSync, strToU8 } from 'fflate';
+import { randomUUID } from 'node:crypto';
 import { presetRoots } from './paths.js';
 import { liveEditSong, backupPath, reopenSong } from './reload.js';
 
@@ -473,4 +474,252 @@ export async function liveLoadSounds(call, requests, { roots, resolveSongPath, .
   const r = await liveEditSong(call, (buf) => loadSounds(buf, requests, { roots, resolveSongPath }), { backupAs: 'sounds', ...pass });
   if (r.reopened) r.note = 'Play the song and check live_meters: a loaded kit can be louder than the empty instrument was.';
   return r;
+}
+
+// ---- extra outputs ------------------------------------------------------
+//
+// An instrument with several outputs (Impact has 16 stereo and 16 mono) starts
+// with one mixer channel, for its first output. Turning another output on, as
+// Studio One 5.5.2 saves it, is three things (taken from a song with eight
+// Impact outputs on):
+//
+//  - audiosynthfolder.xml: the output's <PortDescription> in audioOutputs has
+//    the lowest bit set in flags (flags="1"; the first output has "3"), and the
+//    instrument's synthChannels list gains the new channel's UID.
+//  - audiomixer.xml: an <AudioSynthChannel synthPort="N"> (N counts from 0)
+//    in the AudioSynth channel group, labelled with the output's name, Mono or
+//    Stereo as the port's subType says (1 or 3).
+//  - mixerconsole.xml: the channel's UID in each bank's visible list, so the
+//    console shows it.
+//
+// Studio One 5.5's scripts cannot do it (AudioSynthEditFunctions, which holds
+// "Activate Output", is not reachable from a script, so-9jm.1), so this is a
+// song-file edit like loadSounds.
+
+const MIXER_FILE = 'Devices/audiomixer.xml';
+const CONSOLE_FILE = 'Devices/mixerconsole.xml';
+const guid = () => `{${randomUUID().toUpperCase()}}`;
+
+function outputPorts(block) {
+  const m = block.match(/<List x:id="audioOutputs">([\s\S]*?)<\/List>/);
+  if (!m) return [];
+  return [...m[1].matchAll(/<PortDescription\b[^>]*\/>/g)].map((x, i) => ({
+    port: i + 1,
+    label: attr(x[0], 'label'),
+    stereo: attr(x[0], 'subType') !== '1',
+  }));
+}
+
+function synthChannelUids(block) {
+  const m = block.match(/<List x:id="synthChannels">([\s\S]*?)<\/List>/);
+  return m ? [...m[1].matchAll(/uid="([^"]+)"/g)].map((x) => x[1]) : [];
+}
+
+// Every AudioSynthChannel in the mixer, with where it sits in the text.
+function mixerSynthChannels(mx) {
+  const g = mx.match(/<ChannelGroup name="AudioSynth"[^>]*>[\s\S]*?<\/ChannelGroup>/);
+  if (!g) return [];
+  return [...g[0].matchAll(/<AudioSynthChannel\b[\s\S]*?<\/AudioSynthChannel>/g)].map((m) => {
+    const open = m[0].slice(0, m[0].indexOf('>') + 1);
+    return {
+      text: m[0],
+      at: g.index + m.index,
+      uid: (m[0].match(/<UID x:id="uniqueID" uid="([^"]+)"/) || [])[1],
+      name: attr(open, 'name'),
+      label: attr(open, 'label'),
+      color: (open.match(/\bcolor="([^"]*)"/) || [])[1] ?? null,
+      port: Number(attr(open, 'synthPort') || 0),
+      destination: (m[0].match(/<Connection x:id="destination"[^>]*\/>/) || [])[0] || null,
+    };
+  });
+}
+
+const mixerLabels = (mx) => new Set([...mx.matchAll(/<\w+Channel\b[^>]*?\blabel="([^"]*)"/g)].map((m) => unesc(m[1])));
+
+// The outputs of one instrument: each port, whether it is on, and its channel.
+function outputsOf(zip, synth) {
+  const mine = new Set(synthChannelUids(synth.block));
+  const channels = mixerSynthChannels(zip.text(MIXER_FILE) || '').filter((c) => mine.has(c.uid));
+  return {
+    channels,
+    ports: outputPorts(synth.block).map((p) => {
+      const ch = channels.find((c) => c.port === p.port - 1);
+      return { ...p, enabled: !!ch, channel: ch ? ch.label : null };
+    }),
+  };
+}
+
+// Every instrument track (or one) and its outputs, from a saved song.
+export function songOutputs(buf, track) {
+  const zip = new Archive(buf);
+  const tracks = track ? [locate(zip, track).track] : musicTracks(zip.text(TRACKS));
+  const synths = synthBlocks(zip.text(SYNTHS));
+  return tracks.flatMap((t) => {
+    const synth = synths.find((s) => s.deviceUid && s.deviceUid === t.deviceUid);
+    return synth ? [{ track: t.label, instrument: synth.deviceName, outputs: outputsOf(zip, synth).ports }] : [];
+  });
+}
+
+// "all", or port numbers (from 1) and port labels, as port numbers.
+function wantedPorts(spec, ports, trackLabel) {
+  const list = spec === 'all' ? ports.map((p) => p.port) : Array.isArray(spec) ? spec : [spec];
+  return list.map((w) => {
+    const p = typeof w === 'number' || /^\d+$/.test(String(w))
+      ? ports.find((x) => x.port === Number(w))
+      : ports.find((x) => x.label === w) || ports.find((x) => x.label.toLowerCase() === String(w).toLowerCase());
+    if (!p) throw new Error(`"${trackLabel}": its instrument has no output "${w}". Its outputs: ${ports.map((x) => `${x.port} ${x.label}`).join(', ')}`);
+    return p.port;
+  });
+}
+
+// Mixer labels are how routes and sends name a channel, so a second Impact's
+// "Impact St 2" becomes "Impact St 2 (Impact 2)".
+function uniqueLabel(used, label, deviceName) {
+  if (!used.has(label)) return label;
+  const base = `${label} (${deviceName})`;
+  if (!used.has(base)) return base;
+  for (let n = 2; ; n++) if (!used.has(`${base} ${n}`)) return `${base} ${n}`;
+}
+
+function synthChannelXml({ name, label, color, port, stereo, uid, destination }, ind, nl) {
+  const lines = [
+    `<AudioSynthChannel gain="1" pan="0.5" name="${name}" label="${esc(label)}" mute="0" solo="0" soloSafe="0"${color !== null ? ` color="${color}"` : ''} synthPort="${port - 1}">`,
+    `\t<SpeakerSetup x:id="speakerType" type="${stereo ? 'Stereo' : 'Mono'}"/>`,
+    `\t<UID x:id="uniqueID" uid="${uid}"/>`,
+    ...(destination ? [`\t${destination}`] : []),
+    '\t<Attributes x:id="Automation" mode="0"/>',
+    '\t<Attributes x:id="Sends">',
+    '\t\t<Attributes x:id="Presets" pname="default" dirty="0"/>',
+    '\t</Attributes>',
+    '\t<Attributes x:id="Inserts">',
+    '\t\t<Attributes x:id="Presets" pname="default" dirty="0"/>',
+    '\t</Attributes>',
+    '\t<Attributes x:id="CueMix">',
+    '\t\t<Attributes x:id="slots" version="1"/>',
+    '\t</Attributes>',
+    '\t<Attributes x:id="InputFX" gain="0" invertPhaseL="0" invertPhaseR="0"/>',
+    '</AudioSynthChannel>',
+  ];
+  return lines.map((l) => ind + l).join(nl);
+}
+
+// Set the lowest bit of flags on the given ports (numbers from 1) of the audioOutputs list.
+function flagPorts(block, ports) {
+  return block.replace(/<List x:id="audioOutputs">[\s\S]*?<\/List>/, (list) => {
+    let i = 0;
+    return list.replace(/<PortDescription\b[^>]*\/>/g, (tag) => {
+      i++;
+      if (!ports.includes(i)) return tag;
+      const f = attr(tag, 'flags');
+      if (f === null) return tag.replace('<PortDescription ', '<PortDescription flags="1" ');
+      return tag.replace(/\bflags="[^"]*"/, `flags="${Number(f) | 1}"`);
+    });
+  });
+}
+
+function appendSynthChannels(block, uids) {
+  return block.replace(/(<List x:id="synthChannels">)([\s\S]*?)(\r?\n)([ \t]*)<\/List>/, (all, open, body, nl, endInd) => {
+    const ind = (body.match(/\n([ \t]*)<UID/) || [null, `${endInd}\t`])[1];
+    return `${open}${body}${uids.map((u) => `${nl}${ind}<UID uid="${u}"/>`).join('')}${nl}${endInd}</List>`;
+  });
+}
+
+// In each bank's visible list that shows the instrument, its new channels go
+// right after the last of its channels there.
+function showInConsole(xml, oldUids, newUids) {
+  return xml.replace(/<List x:id="visible">[\s\S]*?<\/List>/g, (list) => {
+    const last = [...list.matchAll(/(\r?\n)([ \t]*)<UID uid="([^"]+)"\/>/g)].filter((m) => oldUids.includes(m[3])).pop();
+    if (!last) return list;
+    const end = last.index + last[0].length;
+    return list.slice(0, end) + newUids.map((u) => `${last[1]}${last[2]}<UID uid="${u}"/>`).join('') + list.slice(end);
+  });
+}
+
+// Impact: send the pad on a note to an output (a port number from 1).
+function padToOutput(xml, note, port) {
+  const layer = [...xml.matchAll(/<Layer\b[^>]*>[\s\S]*?<\/Layer>/g)].map((m) => m[0]).find((l) => new RegExp(`\\btriggerKey1="${note}"`).test(l));
+  if (!layer) throw new Error(`No pad on note ${note}`);
+  const moved = layer.replace(/(<(?:Attributes x:id="attributes"|Zone)\s[^>]*?\s)output="\d+"/g, `$1output="${port - 1}"`);
+  return xml.replace(layer, () => moved);
+}
+
+// Turn on outputs of one track's instrument, each with a mixer channel, and
+// route Impact pads to them. Returns what changed.
+function applyOutputs(zip, { track, outputs, pads = [] }) {
+  const { track: t, synth } = locate(zip, track);
+  const { ports, channels } = outputsOf(zip, synth);
+  if (!ports.length) throw new Error(`"${t.label}": ${synth.deviceName} has no audio outputs in the song`);
+  if (!channels.length) throw new Error(`"${t.label}": ${synth.deviceName} has no mixer channel in the song to model the new ones on`);
+  const want = [...new Set(wantedPorts(outputs ?? [], ports, t.label))].sort((a, b) => a - b);
+  const add = want.filter((n) => !ports[n - 1].enabled);
+
+  let mx = zip.text(MIXER_FILE);
+  const nl = mx.includes('\r\n') ? '\r\n' : '\n';
+  const main = channels.find((c) => c.port === 0) || channels[0];
+  const last = channels.reduce((a, b) => (b.at > a.at ? b : a));
+  const ind = mx.slice(0, last.at).match(/[ \t]*$/)[0];
+  let n = Math.max(0, ...mixerSynthChannels(mx).map((c) => Number((c.name || '').replace(/^Channel/, '')) || 0));
+  const used = mixerLabels(mx);
+  const made = add.map((p) => {
+    const port = ports[p - 1];
+    const label = uniqueLabel(used, port.label, synth.deviceName);
+    used.add(label);
+    n++;
+    return { name: `Channel${String(n).padStart(2, '0')}`, label, color: main.color, port: p, stereo: port.stereo, uid: guid(), destination: main.destination };
+  });
+
+  if (made.length) {
+    const end = last.at + last.text.length;
+    mx = mx.slice(0, end) + made.map((c) => nl + synthChannelXml(c, ind, nl)).join('') + mx.slice(end);
+    zip.set(MIXER_FILE, mx);
+    const block = appendSynthChannels(flagPorts(synth.block, add), made.map((c) => c.uid));
+    zip.set(SYNTHS, zip.text(SYNTHS).replace(synth.block, () => block));
+    if (zip.has(CONSOLE_FILE)) zip.set(CONSOLE_FILE, showInConsole(zip.text(CONSOLE_FILE), channels.map((c) => c.uid), made.map((c) => c.uid)));
+  }
+
+  const routed = [];
+  if (pads.length) {
+    if (synth.classId !== IMPACT) throw new Error(`pads is for Impact; "${t.label}" plays ${synth.className}`);
+    if (!synth.presetPath || !zip.has(synth.presetPath)) throw new Error(`"${t.label}": its instrument state (${synth.presetPath}) is missing from the song`);
+    const on = new Set([...ports.filter((p) => p.enabled).map((p) => p.port), ...add]);
+    let xml = zip.text(synth.presetPath);
+    for (const { note, output } of pads) {
+      const [p] = wantedPorts([output], ports, t.label);
+      if (!on.has(p)) throw new Error(`"${t.label}": output ${p} (${ports[p - 1].label}) is not on; add it to outputs to route pad ${note} there`);
+      xml = padToOutput(xml, note, p);
+      routed.push({ note, output: ports[p - 1].label });
+    }
+    zip.set(synth.presetPath, xml);
+  }
+
+  return {
+    track: t.label,
+    instrument: synth.deviceName,
+    enabled: made.map((c) => ({ port: c.port, output: ports[c.port - 1].label, channel: c.label })),
+    alreadyOn: want.filter((p) => !add.includes(p)).map((p) => ports[p - 1].label),
+    ...(routed.length ? { padsRouted: routed } : {}),
+    outputs: outputsOf(zip, locate(zip, t.label).synth).ports.filter((p) => p.enabled),
+  };
+}
+
+// Requests: [{ track, outputs: "all" | [port number or label], pads?: [{ note, output }] }].
+// Every request is applied to the copy before anything is returned; nothing is written here.
+export function enableOutputs(songBuf, requests) {
+  const zip = new Archive(songBuf);
+  const outputs = requests.map((r) => applyOutputs(zip, r));
+  return { buffer: zip.toBuffer(), outputs };
+}
+
+export function fileEnableOutputs(path, requests) {
+  const { buffer, outputs } = enableOutputs(readFileSync(path), requests);
+  const backup = backupPath(path, 'outputs');
+  copyFileSync(path, backup);
+  writeFileSync(path, buffer);
+  return { song: path, backup, outputs };
+}
+
+// The open song: the save / close / edit / reopen pass of reload.js, keeping
+// "<song> before-outputs.song.bak".
+export function liveEnableOutputs(call, requests, pass = {}) {
+  return liveEditSong(call, (buf) => enableOutputs(buf, requests), { backupAs: 'outputs', ...pass });
 }
