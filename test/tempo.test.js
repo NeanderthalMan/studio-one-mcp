@@ -1,31 +1,43 @@
-// live_tempo over a fake bridge with a tempo map (points: [{ at, bpm }]).
+// live_tempo over a fake bridge with a tempo map (points: [{ at, bpm }]). As in
+// Studio One 5.5.2 (so-21q6e), setTransport moves only the displayed position;
+// the tempo parameter and Tempo/Insert use the real playhead, which Goto Loop
+// Start moves, and Tempo/Insert without BPM adds nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tempo } from '../src/tempo.js';
 
-function bridge({ playing = false, insertWorks = true } = {}) {
+function bridge({ playing = false, insertWorks = true, seekWorks = true } = {}) {
   const points = [{ at: 0, bpm: 120 }];
   let pos = 1;
+  let shown = 1;
+  const loop = { start: 3, end: 7 };
+  const time = (s) => ({ seconds: s, display: `bar@${s}` });
   const segment = () => points.filter((p) => p.at <= pos).at(-1);
-  const transport = () => ({ playing, tempo: segment().bpm, position: { seconds: pos, display: `bar@${pos}` } });
+  const transport = () => ({ playing, tempo: segment().bpm, position: time(shown), loopRange: { start: time(loop.start), end: time(loop.end) } });
   const call = async (op, args) => {
     if (op === 'song') return { transport: transport() };
     if (op === 'setTransport') {
-      if (args.positionSeconds !== undefined) pos = args.positionSeconds;
-      if (args.positionBars !== undefined) pos = (parseInt(args.positionBars, 10) - 1) * 2;
+      if (args.positionSeconds !== undefined) shown = args.positionSeconds;
+      if (args.positionBars !== undefined) shown = (parseInt(args.positionBars, 10) - 1) * 2;
       if (args.tempo !== undefined) segment().bpm = args.tempo;
       return transport();
     }
+    if (op === 'setLoop') return Object.assign(loop, args);
+    if (op === 'command' && args.name === 'Goto Loop Start') {
+      pos = shown = seekWorks ? loop.start : 0;
+      return { executed: true };
+    }
     if (op === 'command' && args.name === 'Insert') {
-      // Studio One 5.5.2 has also reported executed:true and added nothing (mp-5hv).
-      if (!insertWorks) return { executed: true };
-      points.push({ at: pos, bpm: segment().bpm });
+      const bpm = args.args?.[0] === 'BPM' ? args.args[1] : undefined;
+      if (typeof bpm !== 'number') return { executed: true };
+      if (!insertWorks) segment().bpm = bpm;
+      else points.push({ at: pos, bpm });
       points.sort((a, b) => a.at - b.at);
       return { executed: true };
     }
     throw new Error(`unexpected ${op}`);
   };
-  return { call, points, pos: () => pos };
+  return { call, points, loop, pos: () => pos };
 }
 
 test('at: samples positions (seconds or bars) and puts the playhead back', async () => {
@@ -81,4 +93,11 @@ test('insert refuses the song start, and does nothing when the tempo already mat
   const r = await tempo(b.call, { action: 'insert', at: 4, bpm: 120 });
   assert.equal(r.unchanged.bpm, 120);
   assert.deepEqual(b.points, [{ at: 0, bpm: 120 }]);
+});
+
+test('the loop range is put back, and a seek that did not land is an error', async () => {
+  const b = bridge();
+  await tempo(b.call, { action: 'insert', at: 40, bpm: 90 });
+  assert.deepEqual(b.loop, { start: 3, end: 7 });
+  await assert.rejects(tempo(bridge({ seekWorks: false }).call, { action: 'insert', at: 40, bpm: 90 }), /did not move the playhead/);
 });
