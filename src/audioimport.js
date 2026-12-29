@@ -7,9 +7,15 @@
 //  - Song/mediapool.xml gets an <AudioClip> in the "Audio" folder, with the file's
 //    URL and its format (frameCount, sampleRate, numChannels, bitDepth), read from
 //    the file's own header. A clip already in the pool for the same file is reused.
+//    The URL is the plain path, not percent-encoded, and the clip's tempoMap is
+//    empty, which is how Studio One saves a clip whose tempo it does not know.
 //  - Song/song.xml gets an <AudioEvent clipID start length name> on the track (in
-//    its active take when it has takes). start and length are quarter-note beats;
-//    length is the file's duration through the song's tempo map.
+//    its active take when it has takes). start is in quarter-note beats. length is
+//    the file's duration in seconds, which timeFormat="0" says. Studio One also
+//    takes a length in beats for such a clip, but turns it into seconds at 120 bpm
+//    whatever the song's tempo is: 4.1 s at 90 bpm came out as 3.075 s (so-ooa.6).
+//    A clip already in the pool with a file tempo is the other case: its audio is
+//    stretched, and its events are sized in the clip's own beats (timeFormat="2").
 // For the open song the edit runs inside the live_reload_song pass (reload.js).
 // A new track is made live through the bridge first (Track/Add Audio Track), since
 // a track needs a mixer channel only Studio One makes, then saved with the song.
@@ -19,11 +25,11 @@
 import { openSync, readSync, closeSync, fstatSync, existsSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { pathToFileURL, fileURLToPath } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { Archive } from './instruments.js';
 import { backupPath, liveEditSong } from './reload.js';
-import { readSong } from './song.js';
+import { readSong, songFileUrl } from './song.js';
 import { trackEdit } from './tracks.js';
 
 const round = (n, d = 3) => Math.round(n * 10 ** d) / 10 ** d;
@@ -185,22 +191,18 @@ function addClip(pool, url, info, name) {
   for (const m of pool.matchAll(/<AudioClip\b[^>]*>[\s\S]*?<\/AudioClip>/g)) {
     const u = /<Url x:id="path"[^>]*\surl="([^"]*)"/.exec(m[0]);
     if (!u) continue;
-    let same = unesc(u[1]) === url;
-    try {
-      same ||= fileURLToPath(unesc(u[1])) === fileURLToPath(url);
-    } catch {
-      // not a file URL
-    }
-    if (!same) continue;
+    if (unesc(u[1]) !== url) continue;
     const open = m[0].slice(0, m[0].indexOf('>') + 1);
     const uses = Number(attr(open, 'useCount') ?? 1) + 1;
     const newOpen = /\suseCount="/.test(open) ? open.replace(/\suseCount="[^"]*"/, ` useCount="${uses}"`) : open.replace(/>$/, ` useCount="${uses}">`);
-    return { xml: pool.slice(0, m.index) + newOpen + pool.slice(m.index + open.length), clipId: attr(open, 'mediaID'), reused: true };
+    const tempos = [...m[0].matchAll(/<AudioTempoMapSegment\b[^>]*>/g)].map((x) => Number(attr(x[0], 'tempo')));
+    return { xml: pool.slice(0, m.index) + newOpen + pool.slice(m.index + open.length), clipId: attr(open, 'mediaID'), reused: true, tempos };
   }
   const clipId = guid();
   const clip =
     `<AudioClip mediaID="${clipId}" name="${esc(name)}" useCount="1">` +
     `<Url x:id="path" type="1" url="${esc(url)}"/>` +
+    '<AudioTempoMap x:id="tempoMap" tempoApproved="1"/>' +
     `<Attributes x:id="format" frameCount="${info.frameCount}" sampleRate="${info.sampleRate}" numChannels="${info.numChannels}" bitDepth="${info.bitDepth}"/>` +
     '</AudioClip>';
   const folder = /<MediaFolder\b[^>]*\sname="Audio"[^>]*>/.exec(pool);
@@ -236,7 +238,6 @@ export function importAudio(buf, { file, track, position = 0, name } = {}, { pat
   const t = readSong(path, { buffer: buf })._t;
   const start = t.toBeats(position);
   const seconds = info.frameCount / info.sampleRate;
-  const length = t.secondsToBeats(t.beatsToSeconds(start) + seconds) - start;
 
   const zip = new Archive(buf);
   const songXml = asText(zip, 'Song/song.xml');
@@ -248,10 +249,15 @@ export function importAudio(buf, { file, track, position = 0, name } = {}, { pat
   }
   if (tr.mediaType !== 'Audio') throw new Error(`${tr.name} is not an audio track (it is ${tr.mediaType || 'not a media track'}); audio goes on an audio track`);
 
-  const url = pathToFileURL(audio.path).href;
+  const url = songFileUrl(audio.path);
   const eventName = name || basename(audio.path, extname(audio.path));
   const pool = addClip(asText(zip, 'Song/mediapool.xml'), url, info, eventName);
-  const event = `<AudioEvent clipID="${pool.clipId}" timeFormat="2"${start ? ` start="${start}"` : ''} length="${length}" name="${esc(eventName)}"/>`;
+  // A clip already in the pool may have a file tempo (seconds per beat). Studio One
+  // stretches it to the song, and sizes its events in the clip's own beats.
+  const [secPerBeat, ...moreTempos] = pool.tempos ?? [];
+  if (moreTempos.length) throw new Error(`${basename(audio.path)} is already in the song with a tempo map of its own; copy its event in Studio One instead (live_events, action copy)`);
+  const size = secPerBeat > 0 ? `timeFormat="2"${start ? ` start="${start}"` : ''} length="${seconds / secPerBeat}"` : `timeFormat="0"${start ? ` start="${start}"` : ''} length="${seconds}"`;
+  const event = `<AudioEvent clipID="${pool.clipId}" ${size} name="${esc(eventName)}"/>`;
   zip.set('Song/song.xml', insertEvent(songXml, tr, event));
   zip.set('Song/mediapool.xml', pool.xml);
   const buffer = zip.toBuffer();
@@ -272,10 +278,11 @@ export function importAudio(buf, { file, track, position = 0, name } = {}, { pat
       name: eventName,
       start: placed.start,
       lengthBeats: placed.lengthBeats,
-      lengthSeconds: round(seconds),
+      lengthSeconds: placed.lengthSeconds,
       format: { type: info.format, sampleRate: info.sampleRate, channels: info.numChannels, bitDepth: info.bitDepth, frames: info.frameCount },
       clipId: pool.clipId,
       ...(pool.reused ? { reusedClip: true } : {}),
+      ...(secPerBeat > 0 ? { stretchedFromBpm: round(60 / secPerBeat, 2) } : {}),
       ...(overlaps.length ? { overlaps } : {}),
     },
   };

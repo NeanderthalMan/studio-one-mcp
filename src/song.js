@@ -1,13 +1,13 @@
 // Read a Studio One .song file (a zip of XML) into a plain object.
 //
 // Units, verified against songs saved by Studio One 5.5.2:
-//  - Event/marker positions with timeFormat="2" are in quarter-note beats.
+//  - Event/marker positions with timeFormat="2" are in quarter-note beats. An audio
+//    event with timeFormat="0" has its length and offset in seconds (so-ooa.6).
 //    (An audio event's `length` is exactly frameCount / sampleRate * bpm / 60.)
 //  - TempoMapSegment `tempo` is seconds per quarter note (0.5 = 120 bpm).
 //  - Mixer `gain` is linear amplitude; `pan` is 0..1 with 0.5 centre.
 import { readFileSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { unzipSync, strFromU8 } from 'fflate';
 import { parseXml, kids, child, byXid, walk, num } from './xml.js';
 import { decodeUbjson } from './ubjson.js';
@@ -153,13 +153,20 @@ export function buildTimeline(songRoot) {
 
 // ---- media pool -------------------------------------------------------------
 
-function fileUrlToPath(url) {
+// Studio One writes a file's URL as "file://" and the plain path, and reads it back
+// the same way: nothing in it is percent-encoded, and a %20 is three characters of
+// the file name (5.5.2 lists such a clip under Locate Missing Files, so-ooa.6).
+// So neither pathToFileURL nor fileURLToPath fits here.
+export function songFileUrl(path) {
+  const p = path.replace(/^[A-Za-z]:.*/s, (w) => `/${w.replace(/\\/g, '/')}`);
+  return `file://${p}`;
+}
+
+export function songFilePath(url) {
   if (!url) return null;
-  try {
-    return url.startsWith('file:') ? fileURLToPath(url) : url;
-  } catch {
-    return url;
-  }
+  if (!url.startsWith('file:///')) return url;
+  const p = url.slice('file://'.length);
+  return /^\/[A-Za-z]:\//.test(p) ? p.slice(1).replace(/\//g, '\\') : p;
 }
 
 export function readMediaPool(poolRoot) {
@@ -173,7 +180,7 @@ export function readMediaPool(poolRoot) {
     clips.set(n.attrs.mediaID, {
       id: n.attrs.mediaID,
       kind: n.tag,
-      file: fileUrlToPath(byXid(n, 'path')?.attrs.url),
+      file: songFilePath(byXid(n, 'path')?.attrs.url),
       // Instrument parts: "media:///Performances/<track>/<name>.musicx", inside the .song.
       data: byXid(n, 'dataPath')?.attrs.url || undefined,
       durationSeconds: frames && rate ? round(frames / rate) : null,
@@ -193,13 +200,17 @@ const EVENT_TAGS = /Event$|^MusicPart$|^MusicPatternPart$|^AudioPart$|^Part$/;
 
 function readEvent(ev, t, media) {
   const start = num(ev.attrs.start);
-  const length = num(ev.attrs.length);
+  // timeFormat 0 is an audio event whose clip has no file tempo: Studio One keeps
+  // its length and offset in seconds, and its start in beats all the same.
+  const inSeconds = ev.attrs.timeFormat === '0';
+  const rawLength = num(ev.attrs.length);
+  const length = inSeconds ? t.secondsToBeats(t.beatsToSeconds(start) + rawLength) - start : rawLength;
   const out = { type: ev.tag, name: ev.attrs.name || '', ...t.span(start, length) };
   if (ev.attrs.clipID) {
     const clip = media.get(ev.attrs.clipID);
     out.file = clip ? clip.file : null;
     out.clipId = ev.attrs.clipID;
-    if (ev.attrs.offset) out.clipOffsetBeats = round(num(ev.attrs.offset));
+    if (ev.attrs.offset) out[inSeconds ? 'clipOffsetSeconds' : 'clipOffsetBeats'] = round(num(ev.attrs.offset));
   }
   if (ev.attrs.mute === '1') out.muted = true;
   if (ev.attrs.color) out.color = ev.attrs.color;
