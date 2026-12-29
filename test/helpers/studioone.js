@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 
 // Studio One as the bridge shows it: closeSong is deferred, and once the song
 // has closed the bridge marks itself closed (status) and stops answering.
-export function fakeStudioOne(path, { closes = true, dirty = true, bridge = 'new', marksClosed = true } = {}) {
+export function fakeStudioOne(path, { closes = true, dirty = true, bridge = 'new', marksClosed = true, lateChanges = 0 } = {}) {
   const log = [];
   let open = true;
   let closing = false;
@@ -13,6 +13,8 @@ export function fakeStudioOne(path, { closes = true, dirty = true, bridge = 'new
     if (!open) throw new Error('Studio One did not answer');
     if (op === 'song') return { title: 'Tune', fileUrl: pathToFileURL(path).href, transport: { playing: true } };
     if (op === 'command' && args.category === 'File' && args.name === 'Save' && args.checkOnly) return { enabled: dirty };
+    // lateChanges: how many mixer changes are only recorded after a save.
+    if (op === 'save') dirty = lateChanges-- > 0;
     if (op === 'closeSong') {
       if (bridge === 'old') throw new Error('Studio One: unknown op: closeSong');
       closing = true;

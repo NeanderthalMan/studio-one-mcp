@@ -77,7 +77,9 @@ export function channelInserts(xml, channel) {
   let hits = chans.filter((c) => attr(c.tag, 'label') === want);
   if (!hits.length) hits = chans.filter((c) => (attr(c.tag, 'label') || '').toLowerCase() === want.toLowerCase());
   if (!hits.length) throw new Error(`No mixer channel "${channel}". Channels: ${chans.map((c) => attr(c.tag, 'label')).filter(Boolean).join(', ')}`);
-  if (hits.length > 1) throw new Error(`Two mixer channels are labelled "${channel}"; rename one first`);
+  // A hardware input often has a track's default name ("Channel 2"); live_inserts lists only the track's.
+  if (hits.length > 1) hits = hits.filter((c) => c.name !== 'AudioInputChannel');
+  if (hits.length !== 1) throw new Error(`Two mixer channels are labelled "${channel}"; rename one first`);
   const ch = hits[0];
   const rack = els.find((e) => e.parent === ch && e.name === 'Attributes' && attr(e.tag, 'x:id') === 'Inserts');
   const slots = rack ? els.filter((e) => e.parent === rack && e.name === 'Attributes' && !attr(e.tag, 'x:id')) : [];

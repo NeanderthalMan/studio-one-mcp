@@ -12,7 +12,8 @@ import { z } from 'zod';
 import { readSong, summarizeSong } from './song.js';
 import { fileURLToPath } from 'node:url';
 import { listSongs, resolveSong, songFolder } from './library.js';
-import { bridgeStatus, call } from './bridge.js';
+import { bridgeStatus, call as bridgeCall } from './bridge.js';
+import { watchEdits, addInsert, undo, removePlugin, moveInsert } from './inserts.js';
 import { midiPort } from './midi.js';
 import { pluginParamNames } from './plugins.js';
 import { notePlugins, addNoteFx, noteFxParams, removeNoteFx, noteFxBridge } from './notefx.js';
@@ -34,7 +35,7 @@ import { openSong, newSong, closeActiveSong, listTemplates } from './songfiles.j
 import { songSetup, songSetupEdit, fileSongSetupEdit } from './songsetup.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
 import { tempo } from './tempo.js';
-import { trackEdit, addBus, trackTask, addInstrumentTrack, addPlugin, addFxSend, createPart, addNotes } from './tracks.js';
+import { trackEdit, addBus, trackTask, addInstrumentTrack, addFxSend, createPart, addNotes } from './tracks.js';
 import { liveEvents, editEvents, liveFades } from './events.js';
 import { timeEdit } from './timeedit.js';
 import { timeSignature } from './signatures.js';
@@ -58,6 +59,9 @@ import { readDeviceConfig } from './setup/device.js';
 
 const json = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 1) }] });
 const fail = (message) => ({ content: [{ type: 'text', text: message }], isError: true });
+// Remembers the plug-in added last, for live_undo.
+const call = watchEdits(bridgeCall);
+
 const guard = (fn) => async (args) => {
   try {
     return json(await fn(args));
@@ -454,9 +458,9 @@ server.tool(
 
 server.tool(
   'live_undo',
-  "Undo the last edit(s) in the running Studio One; returns how many ran (a refused undo counts 0). Check the result rather than counting steps: mixer parameter changes (volume, monitor, plug-in parameters, automation mode...) become undo steps that are recorded late and merge, so an undo can land on one of those instead of the edit you just made. Undo again until your edit is gone.",
+  "Undo the last edit(s) in the running Studio One. Returns done (how many steps ran; a refused undo counts 0) and undid: what each step changed, e.g. \"Mixtool removed from Guitar\". Studio One does not give scripts its own step titles, so undid comes from comparing the song before and after. Right after live_add_plugin, one live_undo takes that plug-in off. Otherwise read undid rather than counting steps: mixer changes (volume, monitor, plug-in parameters, automation mode...) are recorded late and merge, so an undo can land on one of those instead of the edit you just made. Undo again until your edit is gone.",
   { steps: z.number().int().optional() },
-  guard((a) => call('undo', a)),
+  guard((a) => undo(call, a)),
 );
 
 server.tool(
@@ -569,7 +573,21 @@ server.tool(
     plugin: z.string().describe('Plug-in name, e.g. "Pro EQ", "Compressor", "Room Reverb"; a Note FX for rack "notefx"'),
     rack: RACK,
   },
-  guard(({ rack, ...a }) => (rack === 'notefx' ? addNoteFx(nfx, { track: a.channel, plugin: a.plugin }) : addPlugin(call, a))),
+  guard(({ rack, ...a }) => (rack === 'notefx' ? addNoteFx(nfx, { track: a.channel, plugin: a.plugin }) : addInsert(call, a))),
+);
+
+server.tool(
+  'live_remove_plugin',
+  "Remove the plug-in in one insert slot of a channel in the running Studio One (slot from live_inserts, 0 = first). The rack is read again to check it went; returns the inserts left. One live_undo puts it back in its slot. For a Note FX use live_remove_note_fx.",
+  { channel: z.string().describe('Exact channel label'), slot: z.number().int().min(0) },
+  guard((a) => removePlugin(call, a)),
+);
+
+server.tool(
+  'live_move_insert',
+  "Move a plug-in to another insert slot on the same channel, settings included, e.g. from 3 to 0 to put a gain stage first in the chain. Slots are as live_inserts numbers them (0 = first); the others shift along. Studio One's scripts cannot reorder inserts, so this SAVES the song, closes it, writes the new order and reopens it (keeping a \"before-move-insert\" backup beside it). That empties the undo history: to put it back, move it the other way.",
+  { channel: z.string().describe('Exact channel label'), from: z.number().int().min(0).describe('Slot it is in now'), to: z.number().int().min(0).describe('Slot it should end up in') },
+  guard((a) => moveInsert(call, a)),
 );
 
 server.tool(

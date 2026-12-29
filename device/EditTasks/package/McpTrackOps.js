@@ -186,6 +186,27 @@ function mtoInsertInto(context, op, folderName) {
 }
 
 mtoOps.addPlugin = function (context, op) { return mtoInsertInto(context, op, "Inserts"); };
+
+// { channel, name }: take one insert off, through its slot's Device/Remove command
+// (one undo step; seen on 5.5.2, so-1dj7z). Slots are FX01, FX02... in the order
+// they were made, not in rack order, so the slot is found by its device name,
+// which is unique in a rack ("Compressor", "Compressor 2"). The command runs after
+// this task has returned: read the rack again to see it gone.
+mtoOps.removePlugin = function (context, op) {
+	var c = mtoChannel(context, op.channel, "Inserts");
+	if (c.error) return c;
+	var folder = mtoFn(c.channel, "find") ? c.channel.find("Inserts") : null;
+	if (!mtoFn(folder, "find")) return { error: op.channel + " has no inserts" };
+	var hits = [];
+	for (var i = 1; i <= 64; i++) {
+		var slot = folder.find("FX" + (i < 10 ? "0" : "") + i);
+		var p = mtoFn(slot, "findParameter") ? slot.findParameter("deviceName") : null;
+		if (p && String(p.string) === op.name) hits.push(slot);
+	}
+	if (hits.length !== 1) return { error: (hits.length ? "more than one insert is named " : "no insert named ") + op.name + " on " + op.channel };
+	if (!mtoFn(hits[0], "interpretCommand") || !hits[0].interpretCommand("Device", "Remove", false)) return { error: "Studio One refused to remove " + op.name };
+	return { channel: op.channel, removing: op.name };
+};
 mtoOps.addFxSend = function (context, op) { return mtoInsertInto(context, op, "Sends"); };
 
 // ---- FX chains and Multi Instruments by preset -----------------------------
