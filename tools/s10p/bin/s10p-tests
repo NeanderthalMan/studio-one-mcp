@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+/**
+ * `s10p-tests` — run the suite and say whether any failure is new compared with main.
+ *
+ *     s10p-tests [--dir <worktree>] [--base main] [--json]
+ *
+ * Runs `npm test`'s file list (`node --test test/*.test.js`) in <dir> (default: the
+ * current directory). If anything fails, the same suite runs at the merge base of HEAD and
+ * <base>, in a throwaway detached checkout, and each failure is marked `new` or
+ * `already failing`. A failure on the short MACHINE_FAILURES list (the ALSA one) counts as
+ * already failing without running the base. See tools/s10p/README.md (### s10p-tests).
+ *
+ * Exit codes: 0 nothing new. 1 at least one new failure. 2 bad usage or the suite could
+ * not run at all (no test files, git could not make the base checkout).
+ *
+ * @grant write: a failing run adds a detached git worktree of the merge base under the temp dir and removes it again; nothing in <dir> is written
+ */
+import { parseArgs } from 'node:util';
+import { readdirSync, mkdtempSync, symlinkSync, existsSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { parseTap, classify, machineReason } from '../lib/gatetests.js';
+
+const USAGE = 'usage: s10p-tests [--dir <worktree>] [--base main] [--json]';
+const say = (s) => process.stderr.write(`s10p-tests: ${s}\n`);
+const die = (code, msg) => {
+  say(msg);
+  process.exit(code);
+};
+
+let values;
+try {
+  ({ values } = parseArgs({ options: { dir: { type: 'string' }, base: { type: 'string', default: 'main' }, json: { type: 'boolean' }, help: { type: 'boolean' } }, strict: true }));
+} catch (e) {
+  die(2, `${e.message}\n${USAGE}`);
+}
+if (values.help) {
+  console.log(USAGE);
+  process.exit(0);
+}
+
+const dir = resolve(values.dir ?? '.');
+
+/** Run the repo's unit suite in `root`; the TAP text and node's own exit code. */
+function runSuite(root) {
+  const testDir = join(root, 'test');
+  if (!existsSync(testDir)) die(2, `no test/ directory in ${root}`);
+  const files = readdirSync(testDir).filter((f) => f.endsWith('.test.js')).sort().map((f) => `test/${f}`);
+  if (!files.length) die(2, `no test/*.test.js files in ${root}`);
+  const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...files], { cwd: root, env: { ...process.env, NODE_TEST_CONTEXT: undefined }, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  if (r.error) die(2, `could not run node --test: ${r.error.message}`);
+  return { tap: r.stdout ?? '', code: r.status };
+}
+
+function git(args, cwd = dir) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  return { ok: r.status === 0, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() };
+}
+
+/** Failing names at the merge base of HEAD and `base`, via a temp detached worktree. */
+function baseFailures(base) {
+  const mb = git(['merge-base', 'HEAD', base]);
+  if (!mb.ok || !mb.out) die(2, `no merge base between HEAD and ${base}: ${mb.err}`);
+  const tmp = mkdtempSync(join(tmpdir(), 's10p-tests-base-'));
+  const wt = join(tmp, 'base');
+  const add = git(['worktree', 'add', '--detach', wt, mb.out]);
+  if (!add.ok) {
+    rmSync(tmp, { recursive: true, force: true });
+    die(2, `could not check out the merge base ${mb.out}: ${add.err}`);
+  }
+  try {
+    const nm = join(dir, 'node_modules');
+    if (existsSync(nm)) symlinkSync(nm, join(wt, 'node_modules'), 'dir');
+    return { sha: mb.out, ...parseTap(runSuite(wt).tap) };
+  } finally {
+    git(['worktree', 'remove', '--force', wt]);
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+const head = runSuite(dir);
+const cur = parseTap(head.tap);
+if (cur.tests === 0 && head.code !== 0) die(2, `the suite did not run:\n${head.tap.split('\n').slice(0, 15).join('\n')}`);
+
+let base = null;
+if (cur.failing.some((n) => !machineReason(n))) base = baseFailures(values.base);
+const results = classify(cur.failing, base?.failing ?? null);
+const fresh = results.filter((r) => r.status === 'new');
+
+if (values.json) {
+  console.log(JSON.stringify({ dir, base: values.base, mergeBase: base?.sha ?? null, tests: cur.tests, pass: cur.pass, fail: cur.fail, failing: results, new: fresh.length }, null, 2));
+} else {
+  console.log(`${cur.pass}/${cur.tests} pass, ${cur.fail} fail${base ? ` (merge base ${base.sha.slice(0, 8)}: ${base.fail} fail)` : ''}`);
+  for (const r of results) console.log(`  ${r.status === 'new' ? 'NEW            ' : 'already failing'}  ${r.name}${r.via ? `  [${r.via}]` : ''}`);
+  console.log(fresh.length ? `${fresh.length} new failure${fresh.length === 1 ? '' : 's'}` : results.length ? 'no new failures' : 'all pass');
+}
+process.exit(fresh.length ? 1 : 0);
