@@ -939,7 +939,7 @@ const PITCH_NAME_EDIT = {
   drum_mode: z.boolean().optional().describe("Open the track's editor in Drum View (true), which lists the named pitches as drum lanes, or the piano roll (false)"),
 };
 const PITCH_NAME_HELP =
-  "Applies pitch names (Studio One's drum map: what Drum View and the editor's keyboard show for each note) to an instrument track: a whole set such as GM Drums (pitch_name_sets lists them), names one by one, or Drum View on/off. Studio One's scripts can read a track's names but not set them, so this writes them into the saved song; the result is read back before it is saved. An instrument that publishes its own names (Impact XT) may show those instead. Once a track has names, note and pattern tools take them as pitches (\"Kick\", \"Snare\"). ";
+  "Applies pitch names (Studio One's drum map: what Drum View and the editor's keyboard show for each note) to an instrument track: a whole set such as GM Drums (pitch_name_sets lists them), names one by one, or Drum View on/off. Studio One's scripts can read a track's names but not set them, so this writes them into the saved song; the result is read back before it is saved. WARNING: Studio One 5.5.2 does not load names written this way. Drum View (drum_mode) takes effect, but its rows stay unnamed, and the next Studio One save removes the names (so-97c.11). Until then, the written names only serve the note and pattern tools, which take them as pitches (\"Kick\", \"Snare\") while the file still holds them. ";
 
 server.tool(
   'pitch_name_sets',
