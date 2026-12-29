@@ -197,7 +197,7 @@ test('live load: saves, closes, writes the preset, reopens; a bad request closes
   writeFileSync(path, song());
   const s1 = fakeStudioOne(path);
   const r = await livePluginPreset(s1.call, { action: 'load', channel: 'Vox', slot: 0, preset: 'Bright Vox' }, { roots, ...s1.opts });
-  assert.deepEqual(s1.log, ['song', 'command Transport/Stop', 'command File/Save?', 'save', 'closeSong', 'reopen true', 'song']);
+  assert.deepEqual(s1.log, ['song', 'command Transport/Stop', 'command File/Save?', 'save', 'command File/Save?', 'closeSong', 'reopen true', 'song']);
   assert.equal(r.reopened, true);
   assert.match(r.backup, /Tune before-preset\.song\.bak$/);
   assert.equal(r.loaded.after, 'Bright Vox');

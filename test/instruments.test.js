@@ -247,7 +247,7 @@ test('liveLoadSounds: stops, saves, closes, writes, reopens and waits for the so
   writeFileSync(path, song());
   const s1 = fakeStudioOne(path);
   const r = await liveLoadSounds(s1.call, [{ track: 'Keys', preset: 'Mai Rhodorgan' }], { roots, ...s1.opts });
-  assert.deepEqual(s1.log, ['song', 'command Transport/Stop', 'command File/Save?', 'save', 'closeSong', 'reopen true', 'song']);
+  assert.deepEqual(s1.log, ['song', 'command Transport/Stop', 'command File/Save?', 'save', 'command File/Save?', 'closeSong', 'reopen true', 'song']);
   assert.equal(r.reopened, true);
   assert.equal(r.saved, true);
   assert.ok(existsSync(r.backup));
@@ -262,7 +262,7 @@ test('a close the bridge does not mark is seen from the bridge going quiet', asy
   writeFileSync(path, song());
   const s1 = fakeStudioOne(path, { marksClosed: false });
   const r = await liveLoadSounds(s1.call, [{ track: 'Keys', preset: 'Mai Rhodorgan' }], { roots, ...s1.opts });
-  assert.deepEqual(s1.log.slice(4), ['closeSong', 'song', 'song', 'song', 'reopen true', 'song']);
+  assert.deepEqual(s1.log.slice(5), ['closeSong', 'song', 'song', 'song', 'reopen true', 'song']);
   assert.equal(r.reopened, true);
 });
 
@@ -430,7 +430,7 @@ test('fileEnableOutputs and liveEnableOutputs write the song and keep a before-o
 
   const s1 = fakeStudioOne(path);
   const live = await liveEnableOutputs(s1.call, [{ track: 'Drums', outputs: ['Impact St 4'] }], s1.opts);
-  assert.deepEqual(s1.log, ['song', 'command Transport/Stop', 'command File/Save?', 'save', 'closeSong', 'reopen true', 'song']);
+  assert.deepEqual(s1.log, ['song', 'command Transport/Stop', 'command File/Save?', 'save', 'command File/Save?', 'closeSong', 'reopen true', 'song']);
   assert.equal(live.reopened, true);
   assert.match(live.backup, /Tune before-outputs 2\.song\.bak$/);
   assert.deepEqual(live.outputs[0].enabled, [{ port: 4, output: 'Impact St 4', channel: 'Impact St 4' }]);

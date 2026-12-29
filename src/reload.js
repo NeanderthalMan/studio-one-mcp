@@ -98,8 +98,18 @@ export async function liveEditSong(call, edit, { backupAs = 'edit', reopen = reo
   // File/Save is disabled while nothing has changed (mp-clj): then the file on
   // disk already is the song.
   const canSave = await call('command', { category: 'File', name: 'Save', checkOnly: true });
-  if (canSave && canSave.enabled) await call('save', { newVersion: false });
   const saved = canSave && canSave.enabled;
+  if (saved) {
+    await call('save', { newVersion: false });
+    // A mixer change made just before is recorded a moment later, after the save,
+    // and the close would then ask to save again: look, and save once more.
+    for (let tries = 0; tries < 3; tries++) {
+      await wait(1000);
+      const again = await call('command', { category: 'File', name: 'Save', checkOnly: true });
+      if (!again || !again.enabled) break;
+      await call('save', { newVersion: false });
+    }
+  }
 
   let report = {};
   let buffer = null;
