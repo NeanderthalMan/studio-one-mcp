@@ -1,0 +1,126 @@
+#!/usr/bin/env node
+/**
+ * `s10p-s1-grep` — search Studio One's app bundle on the Mac, including inside its
+ * .package and .data archives, from either machine, in one call.
+ *
+ *     s10p-s1-grep <regex> [--in scripts,sdk,templates,binaries,other | all]
+ *                  [-i] [--context N] [--max N] [--width N] [--bundle <path on the Mac>]
+ *         one line per hit: <path in Contents>[!<entry in archive>]:<line>: <text>
+ *         (a context line has `-` after the line number; a binary has no lines, so
+ *         its "line" is @<hex offset> of the printable string)
+ *     s10p-s1-grep --extract <path in Contents>[!<entry>] [--out <dir>] [--bundle <path>]
+ *         copies that one file, or one entry inside an archive, here and prints the path
+ *
+ * Searches `scripts sdk templates other` unless --in says otherwise; `binaries` (MacOS,
+ * Frameworks, PlugIns) is asked for by name or with `all`. See tools/s10p/README.md
+ * (### s10p-s1-grep) for the archive formats and what went wrong before this.
+ *
+ * Exit codes: 0 hits, or the file written. 1 no hits, or no such file/entry. 2 bad usage.
+ * 3 the Mac could not be reached. 4 no Studio One bundle on the Mac.
+ *
+ * @grant write: --extract copies one file out of the bundle into a local directory (--out, else the temp dir); nothing on the Mac is ever written
+ */
+import { parseArgs } from 'node:util';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { Unreachable, UNREACHABLE } from '../lib/macsongs.js';
+import { parseScopes, runRemote, NO_BUNDLE } from '../lib/s1grep.js';
+
+const USAGE = `usage:
+  s10p-s1-grep <regex> [--in scripts,sdk,templates,binaries,other|all] [-i] [--context N] [--max N] [--bundle <path>]
+  s10p-s1-grep --extract <path in Contents>[!<entry in archive>] [--out <dir>] [--bundle <path>]`;
+
+const say = (s) => process.stderr.write(`s10p-s1-grep: ${s}\n`);
+process.stdout.on('error', (e) => {
+  if (e.code === 'EPIPE') process.exit(0);
+  throw e;
+});
+const fail = (code, msg) => {
+  if (msg) say(msg);
+  process.exit(code);
+};
+
+let parsed;
+try {
+  parsed = parseArgs({
+    allowPositionals: true,
+    options: {
+      in: { type: 'string' },
+      'ignore-case': { type: 'boolean', short: 'i' },
+      context: { type: 'string', short: 'C' },
+      max: { type: 'string' },
+      width: { type: 'string' },
+      extract: { type: 'string' },
+      out: { type: 'string' },
+      bundle: { type: 'string' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  });
+} catch (e) {
+  fail(2, `${e.message}\n${USAGE}`);
+}
+const { values: o, positionals } = parsed;
+if (o.help) {
+  process.stdout.write(`${USAGE}\n`);
+  process.exit(0);
+}
+
+const num = (name, v, dflt) => {
+  if (v === undefined) return dflt;
+  if (!/^\d+$/.test(v)) fail(2, `--${name} ${JSON.stringify(v)}: want a whole number`);
+  return Number(v);
+};
+const bundle = o.bundle ?? process.env.S10P_BUNDLE;
+
+async function remote(params) {
+  try {
+    return await runRemote({ ...params, bundle });
+  } catch (e) {
+    if (e instanceof Unreachable) fail(UNREACHABLE, e.message);
+    throw e;
+  }
+}
+
+function passStderr(text) {
+  process.stderr.write(text);
+}
+
+if (o.extract !== undefined) {
+  if (positionals.length) fail(2, `--extract takes the path itself; "${positionals[0]}" is left over\n${USAGE}`);
+  const r = await remote({ extract: o.extract });
+  passStderr(r.stderr);
+  if (r.code === 255 || r.code > 4) fail(1, `the Mac side exited ${r.code}`);
+  if (r.code !== 0) process.exit(r.code);
+  const dir = resolve(o.out ?? join(tmpdir(), 's10p-s1-grep'));
+  mkdirSync(dir, { recursive: true });
+  // Both halves of `a/b.package!Entry.js` end up in one flat, readable name.
+  const flat = o.extract.split('!').map((p) => p.replace(/^\/+/, '').replace(/\//g, '__')).join('__');
+  const file = join(dir, flat);
+  writeFileSync(file, r.stdout);
+  process.stdout.write(`${file}\n`);
+  process.exit(0);
+}
+
+if (positionals.length !== 1) fail(2, positionals.length ? `one pattern, please (got ${positionals.length}; quote it)\n${USAGE}` : USAGE);
+const pattern = positionals[0];
+try {
+  new RegExp(pattern);
+} catch (e) {
+  fail(2, `${JSON.stringify(pattern)} is not a regular expression: ${e.message}`);
+}
+const sc = parseScopes(o.in);
+if (sc.bad) fail(2, `--in ${JSON.stringify(sc.bad)}: want scripts, sdk, templates, binaries, other or all (comma-separated)`);
+
+const r = await remote({
+  pattern,
+  ignoreCase: !!o['ignore-case'],
+  scopes: sc.scopes,
+  context: num('context', o.context, 0),
+  max: num('max', o.max, 200),
+  width: num('width', o.width, 240),
+});
+process.stdout.write(r.stdout);
+passStderr(r.stderr);
+if (r.code === 255 || r.code > NO_BUNDLE) fail(1, `the Mac side exited ${r.code}`);
+process.exit(r.code);
