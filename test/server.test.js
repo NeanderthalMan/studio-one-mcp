@@ -75,8 +75,8 @@ test('exposes the song and live tools', async () => {
   assert.deepEqual(names, [
     'fx_chains', 'live_fx_chain',
     'instrument_presets',
-    'live_add_bus', 'live_add_instrument_track', 'live_add_marker', 'live_add_notes', 'live_add_plugin', 'live_add_send', 'live_add_track', 'live_arranger', 'live_bounce', 'live_bypass_insert', 'live_changes', 'live_channels', 'live_close_song', 'live_command', 'live_create_part', 'live_delete_marker',
-    'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_edit_pitch_names', 'live_enable_outputs', 'live_eval', 'live_events', 'live_fades', 'live_import_audio', 'live_import_midi', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_pitch_names', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
+    'live_add_bus', 'live_add_instrument_track', 'live_add_marker', 'live_add_notes', 'live_add_plugin', 'live_add_send', 'live_add_track', 'live_arranger', 'live_bounce', 'live_bypass_insert', 'live_changes', 'live_channel_preset', 'live_channels', 'live_close_song', 'live_command', 'live_create_part', 'live_delete_marker',
+    'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_edit_pitch_names', 'live_enable_outputs', 'live_eval', 'live_events', 'live_fades', 'live_fat_channel', 'live_import_audio', 'live_import_midi', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_pitch_names', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
     'live_redo', 'live_reload_song', 'live_remove_note_fx', 'live_rename_marker', 'live_run_macro', 'live_save', 'live_select_events', 'live_select_track', 'live_sends', 'live_set_automation',
     'live_set_channel', 'live_set_instrument_param', 'live_set_io', 'live_set_loop', 'live_set_plugin_param', 'live_set_send', 'live_set_transport', 'live_song', 'live_status', 'live_switch_song', 'live_takes', 'live_tempo', 'live_time_edit', 'live_time_signature', 'live_track_edit', 'live_track_state',
     'live_tracks', 'live_transport', 'live_undo', 'live_write_automation',
@@ -136,6 +136,35 @@ test('fx_chains lists FX chains and Multi Instruments from the preset folders (s
   assert.deepEqual(fx.data.chains.map((c) => [c.preset, c.parts.map((p) => p.plugin)]), [['Mixing/De-Esser', ['Multiband Dynamics']]]);
   const multi = await call('fx_chains', { kind: 'multi' });
   assert.deepEqual(multi.data.chains.map((c) => c.preset), ['Split/80s Dream']);
+});
+
+test('live_channel_preset saves a channel of a saved song and loads it onto another; live_fat_channel needs Studio One (so-d4c.8)', async () => {
+  const enc = (s) => new TextEncoder().encode(s);
+  const chan = (label, uid, gain, slots) =>
+    `<AudioTrackChannel gain="${gain}" pan="0.5" label="${label}"><UID x:id="uniqueID" uid="${uid}"/><Attributes x:id="Inserts">${slots}<Attributes x:id="Presets" pname="default" dirty="0"/></Attributes></AudioTrackChannel>`;
+  const fat = '<Attributes name="FX01"><Attributes x:id="deviceData" name="Fat Channel"><UID x:id="uniqueID" uid="{DEV-1}"/></Attributes><Attributes x:id="ghostData"><Attributes x:id="classInfo" classID="{FAT}" name="Fat Channel" subCategory="(Native)/Mixing"/></Attributes><UID x:id="uniqueID" uid="{SLOT-1}"/><String x:id="presetPath" text="Presets/Channels/Vox/1 - Fat Channel.fxpreset"/></Attributes>';
+  const mixer = `<AudioMixer><Attributes x:id="channels"><ChannelGroup name="AudioTrack">${chan('Vox', '{VOX}', '0.5', fat)}${chan('Gtr', '{GTR}', '1', '')}</ChannelGroup></Attributes></AudioMixer>`;
+  const path = join(songs, 'Preset Probe.song');
+  writeFileSync(path, zipSync({ 'metainfo.xml': enc('<MetaInformation/>'), 'Devices/audiomixer.xml': enc(mixer), 'Presets/Channels/Vox/1 - Fat Channel.fxpreset': enc('fat state') }));
+
+  const saved = await call('live_channel_preset', { action: 'save', channel: 'Vox', name: 'Warm Vox', song: path });
+  assert.equal(saved.isError, false, saved.text);
+  assert.equal(saved.data.preset, 'Warm Vox');
+  assert.equal(saved.data.settings.volumeDb, -6);
+  const list = await call('live_channel_preset', { action: 'list' });
+  assert.deepEqual(list.data.presets.map((p) => [p.preset, p.plugins]), [['Warm Vox', ['Fat Channel']]]);
+  const loaded = await call('live_channel_preset', { action: 'load', channel: 'Gtr', preset: 'Warm Vox', song: path });
+  assert.equal(loaded.isError, false, loaded.text);
+  const files = unzipSync(readFileSync(path));
+  const xml = new TextDecoder().decode(files['Devices/audiomixer.xml']);
+  assert.match(xml, /<AudioTrackChannel gain="0.5" pan="0.5" label="Gtr">/);
+  assert.match(xml, /presetPath" text="Presets\/Channels\/Gtr\/1 - Fat Channel.fxpreset"/);
+  assert.equal(new TextDecoder().decode(files['Presets/Channels/Gtr/1 - Fat Channel.fxpreset']), 'fat state');
+
+  const bad = await call('live_channel_preset', { action: 'load', channel: 'Gtr', preset: 'Nope', song: path });
+  assert.match(bad.text, /no channel preset "Nope"/);
+  const fc = await call('live_fat_channel', { channel: 'Vox', set: { 'comp.on': 1 } });
+  assert.equal(fc.isError, true);
 });
 
 test('live_fx_chain and live_add_instrument_track check their arguments before asking Studio One (so-9jm.3)', async () => {
