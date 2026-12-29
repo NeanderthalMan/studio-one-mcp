@@ -319,6 +319,10 @@ Studio One 5.5.2 can also notify scripts of changes (`Host.Signals.advise`), and
 
 Changing a mixer parameter and setting it back (volume, monitor, a plug-in parameter, automation mode) is recorded as one undo step that changes nothing, and it is recorded late, on top of edits made after it. So an Undo right after such a change can remove that invisible step instead of the edit you just made. Check the song after undoing, and undo again until your edit is gone. The live tests do exactly that, and they stop and redo if an undo changes the song's track or channel count unexpectedly.
 
+### Finding where a tool lives
+
+`node scripts/b7e-tool.js <tool>` prints everywhere one tool is put together, as `file:line`: the `server.tool(...)` block in `src/server.js`, the `src/` functions it reaches, the bridge ops it calls and their `case` lines in `device/StudioOneMCP/BridgeCore.js` (or the edit-task op in `McpTrackOps.js`), its entry in the hard-coded tool list in `test/server.test.js`, and its README row. A tool missing from the test list or the README is printed as `MISSING`. It takes several names, globs (`'song_*'`) or prefixes; `--op <name>` goes the other way, from a bridge op to the tools that reach it (calls whose op is not a literal are marked `UNRESOLVED`); with no argument it lists every tool with its line. `--brief` drops the block, `--json` prints the same data as JSON, `--dir <path>` picks another checkout. An unknown name exits 1 with suggestions. It only reads files, so it needs neither Studio One nor a Mac. It exists because adding a tool means touching the server, the bridge, the test list and this README, and the test list is only found by running the suite red.
+
 ## Testing
 
 ```sh
