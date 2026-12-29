@@ -62,6 +62,15 @@ function slotInfo(block) {
 // The insert in `slot` (0 = first, as live_inserts counts) on the channel
 // labelled `channel`: { file, start, close, ...slotInfo }.
 export function insertAt(xml, channel, slot) {
+  const { label, slots } = channelInserts(xml, channel);
+  const el = slots[slot];
+  if (!el) throw new Error(`No insert in slot ${slot} on "${label}"${slots.length ? ` (slots 0..${slots.length - 1})` : ' (it has no inserts)'}`);
+  return { file: MIXER, channel: label, slot, start: el.start, close: el.close, ...slotInfo(xml.slice(el.start, el.close)) };
+}
+
+// Every insert on the channel labelled `channel`, in slot order:
+// { label, slots: [element], blocks: [{ slot, start, close, block, ...slotInfo }] }.
+export function channelInserts(xml, channel) {
   const els = elements(xml);
   const chans = els.filter((e) => /^Audio\w*Channel$/.test(e.name) && e.parent && e.parent.name === 'ChannelGroup');
   const want = String(channel);
@@ -72,9 +81,11 @@ export function insertAt(xml, channel, slot) {
   const ch = hits[0];
   const rack = els.find((e) => e.parent === ch && e.name === 'Attributes' && attr(e.tag, 'x:id') === 'Inserts');
   const slots = rack ? els.filter((e) => e.parent === rack && e.name === 'Attributes' && !attr(e.tag, 'x:id')) : [];
-  const el = slots[slot];
-  if (!el) throw new Error(`No insert in slot ${slot} on "${attr(ch.tag, 'label')}"${slots.length ? ` (slots 0..${slots.length - 1})` : ' (it has no inserts)'}`);
-  return { file: MIXER, channel: attr(ch.tag, 'label'), slot, start: el.start, close: el.close, ...slotInfo(xml.slice(el.start, el.close)) };
+  const blocks = slots.map((e, i) => {
+    const block = xml.slice(e.start, e.close);
+    return { slot: i, start: e.start, close: e.close, block, ...slotInfo(block) };
+  });
+  return { label: attr(ch.tag, 'label'), slots, blocks };
 }
 
 // The plug-in a request names, in an open archive: an insert ({channel, slot})

@@ -17,6 +17,7 @@ let songs;
 let mcpHome;
 let templates;
 let pitchDir;
+let presetDir;
 
 const touch = (path, isoDate) => utimesSync(path, new Date(isoDate), new Date(isoDate));
 
@@ -43,12 +44,20 @@ before(async () => {
   pitchDir = mkdtempSync(join(tmpdir(), 's1pitch-'));
   writeFileSync(join(pitchDir, 'My Kit.pitchlist'), '<?xml version="1.0" encoding="UTF-8"?>\n<Music.PitchNameList>\n\t<Music.PitchName pitch="36" name="Kick"/>\n\t<Music.PitchName pitch="38" name="Snare"/>\n</Music.PitchNameList>\n');
 
+  // A preset folder with one FX chain and one Multi Instrument (so-9jm.3).
+  presetDir = mkdtempSync(join(tmpdir(), 's1presets-'));
+  const parts = (n) => new TextEncoder().encode(`<PresetParts><PresetPart><Attribute id="Class:Name" value="${n}"/></PresetPart></PresetParts>`);
+  mkdirSync(join(presetDir, 'PreSonus', 'FX Chains', 'Mixing'), { recursive: true });
+  writeFileSync(join(presetDir, 'PreSonus', 'FX Chains', 'Mixing', 'De-Esser.multipreset'), zipSync({ 'presetparts.xml': parts('Multiband Dynamics') }));
+  mkdirSync(join(presetDir, 'PreSonus', 'Multi Instrument', 'Split'), { recursive: true });
+  writeFileSync(join(presetDir, 'PreSonus', 'Multi Instrument', 'Split', '80s Dream.instrument'), zipSync({ 'presetparts.xml': parts('Multi Instrument') }));
+
   client = new Client({ name: 'test', version: '0' });
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
       args: [serverPath],
-      env: { ...process.env, STUDIO_ONE_SONGS: songs, STUDIO_ONE_MCP_HOME: mcpHome, STUDIO_ONE_TEMPLATES: templates, STUDIO_ONE_PITCH_NAMES: pitchDir },
+      env: { ...process.env, STUDIO_ONE_SONGS: songs, STUDIO_ONE_MCP_HOME: mcpHome, STUDIO_ONE_TEMPLATES: templates, STUDIO_ONE_PITCH_NAMES: pitchDir, STUDIO_ONE_PRESETS: presetDir },
     }),
   );
 });
@@ -64,6 +73,7 @@ async function call(name, args = {}) {
 test('exposes the song and live tools', async () => {
   const names = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
+    'fx_chains', 'live_fx_chain',
     'instrument_presets',
     'live_add_bus', 'live_add_instrument_track', 'live_add_marker', 'live_add_notes', 'live_add_plugin', 'live_add_send', 'live_add_track', 'live_arranger', 'live_bounce', 'live_bypass_insert', 'live_changes', 'live_channels', 'live_close_song', 'live_command', 'live_create_part', 'live_delete_marker',
     'live_edit_controllers', 'live_edit_envelope', 'live_edit_events','live_edit_notes', 'live_edit_pitch_names', 'live_eval', 'live_events', 'live_fades', 'live_import_audio', 'live_import_midi', 'live_inserts', 'live_instrument_params', 'live_io', 'live_key', 'live_list_commands', 'live_load_sounds', 'live_macros', 'live_markers', 'live_meters', 'live_mix_snapshot', 'live_new_song', 'live_notes', 'live_open_song', 'live_pitch_names', 'live_plugin_params', 'live_plugin_preset', 'live_plugin_snapshot', 'live_plugins', 'live_record', 'live_record_setup',
@@ -89,6 +99,30 @@ test('live_plugin_preset checks its arguments before asking Studio One', async (
   assert.match(b.text, /load needs preset/);
   const c = await call('live_plugin_preset', { action: 'save', track: 'Keys' });
   assert.match(c.text, /save needs name/);
+});
+
+test('fx_chains lists FX chains and Multi Instruments from the preset folders (so-9jm.3)', async () => {
+  const fx = await call('fx_chains');
+  assert.equal(fx.isError, false);
+  assert.deepEqual(fx.data.chains.map((c) => [c.preset, c.parts.map((p) => p.plugin)]), [['Mixing/De-Esser', ['Multiband Dynamics']]]);
+  const multi = await call('fx_chains', { kind: 'multi' });
+  assert.deepEqual(multi.data.chains.map((c) => c.preset), ['Split/80s Dream']);
+});
+
+test('live_fx_chain and live_add_instrument_track check their arguments before asking Studio One (so-9jm.3)', async () => {
+  const a = await call('live_fx_chain', { action: 'save', channel: 'Vox' });
+  assert.equal(a.isError, true);
+  assert.match(a.text, /save needs name/);
+  const b = await call('live_fx_chain', { action: 'load', channel: 'Vox' });
+  assert.match(b.text, /load needs chain/);
+  const c = await call('live_fx_chain', { action: 'load', channel: 'Vox', chain: 'No Such Chain' });
+  assert.match(c.text, /No FX chain "No Such Chain"/);
+  const d = await call('live_add_instrument_track', { instrument: 'Mai Tai', multi_instrument: 'Split/80s Dream' });
+  assert.match(d.text, /give instrument .* or multi_instrument/);
+  const e = await call('live_add_instrument_track', {});
+  assert.match(e.text, /give instrument .* or multi_instrument/);
+  const f = await call('live_add_instrument_track', { multi_instrument: 'Nope' });
+  assert.match(f.text, /No Multi Instrument "Nope"/);
 });
 
 test('song_list: newest first, autosave-only songs flagged, empty folders skipped', async () => {

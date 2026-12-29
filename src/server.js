@@ -45,6 +45,7 @@ import { recordSetup } from './record.js';
 import { liveSends, setSend, liveChannels, setChannel, sampleMeters, inputMeters, trackInput, trackDelay } from './channelsettings.js';
 import { snapshot } from './snapshots.js';
 import { livePluginPreset } from './presets.js';
+import { listChains, liveFxChain, liveAddMultiInstrument } from './fxchains.js';
 import { mixSnapshot } from './mixsnap.js';
 import { bounce } from './bounce.js';
 import { diffSongs } from './diff.js';
@@ -588,9 +589,16 @@ server.tool(
 
 server.tool(
   'live_add_instrument_track',
-  'Add an instrument track in the running Studio One with a new instance of an instrument (by name, from live_plugins with kind "instrument", e.g. "Mai Tai", "Presence"), optionally named. One live_undo removes the track and the instrument.',
-  { instrument: z.string(), name: z.string().optional().describe('Track name (default: the instrument name)') },
-  guard((a) => addInstrumentTrack(call, a)),
+  'Add an instrument track in the running Studio One with a new instance of an instrument (by name, from live_plugins with kind "instrument", e.g. "Mai Tai", "Presence"), or with a Multi Instrument loaded from a preset (multi_instrument: a name from fx_chains with kind "multi", e.g. "Split/80s Dream"), optionally named. One live_undo removes the track and the instrument. Multi Instruments cannot be built from separate instruments here: Studio One 5.5 gives scripts no way to combine them.',
+  {
+    instrument: z.string().optional(),
+    multi_instrument: z.string().optional().describe('Instead of instrument: a Multi Instrument preset'),
+    name: z.string().optional().describe('Track name (default: the instrument or preset name)'),
+  },
+  guard(({ instrument, multi_instrument, name }) => {
+    if (!instrument === !multi_instrument) throw new Error('give instrument (a plug-in name) or multi_instrument (a Multi Instrument preset from fx_chains kind "multi"), not both');
+    return multi_instrument ? liveAddMultiInstrument(call, { preset: multi_instrument, name }) : addInstrumentTrack(call, { instrument, name });
+  }),
 );
 
 server.tool(
@@ -1610,6 +1618,31 @@ server.tool(
     overwrite: z.boolean().optional().describe('save: replace a preset of that name'),
   },
   guard((a) => livePluginPreset(call, a)),
+);
+
+server.tool(
+  'fx_chains',
+  'FX chains (kind "fx", the default) or Multi Instruments (kind "multi") in the preset folders on disk, user ones first: preset is the name live_fx_chain and live_add_instrument_track take ("Mixing/De-Esser", "Split/80s Dream"), with the plug-ins each holds. Studio One need not be running.',
+  {
+    kind: z.enum(['fx', 'multi']).optional(),
+    filter: z.string().optional().describe('Substring of folder/name, e.g. "Vocal" or "Split"'),
+    limit: z.number().int().optional(),
+  },
+  guard(({ kind = 'fx', filter, limit = 200 }) => listChains({ kind, filter, limit })),
+);
+
+server.tool(
+  'live_fx_chain',
+  "Load an FX chain onto a mixer channel of the open song, or store a channel's inserts as an FX chain, by name. load: chain is a name from fx_chains (\"De-Esser\", \"Mixing/De-Esser\"); its plug-ins go after the channel's existing inserts, through the MCP Track Edit task (the call Studio One's own Insert FX makes), and one live_undo takes them off. Returns the channel's inserts afterwards. save: SAVES the song if it has changes, then writes the channel's inserts (in order, bypassed ones kept bypassed) as <user presets>/PreSonus/FX Chains/[folder/]<name>.multipreset, which Studio One's browser and fx_chains list. Studio One's Store FX Chain only opens a dialog, so save goes through the song file.",
+  {
+    action: z.enum(['load', 'save']),
+    channel: z.string().describe('Mixer channel label'),
+    chain: z.string().optional().describe('load: the FX chain to load'),
+    name: z.string().optional().describe("save: the new FX chain's name"),
+    folder: z.string().optional().describe('save: a sub-folder of FX Chains, e.g. "Vocals"'),
+    overwrite: z.boolean().optional().describe('save: replace an FX chain of that name'),
+  },
+  guard((a) => liveFxChain(call, a)),
 );
 
 server.tool(
